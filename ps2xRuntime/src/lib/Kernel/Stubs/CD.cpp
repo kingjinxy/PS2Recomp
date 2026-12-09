@@ -7,6 +7,24 @@ namespace ps2_stubs
 {
     namespace
     {
+        // Function registered with sceCdCallback; the real library calls it when a command completes.
+        uint32_t g_cdCallback = 0u;
+
+        // Completion is asynchronous on hardware, so queue it as an interrupt-style invocation.
+        void queueCdCallback(R5900Context *ctx, PS2Runtime *runtime, uint32_t reason)
+        {
+            if (g_cdCallback == 0u || !runtime->hasFunction(g_cdCallback))
+                return;
+            GuestInvocation invocation{};
+            invocation.kind = GuestInvocationKind::Interrupt;
+            invocation.context = *ctx;
+            invocation.context.pc = g_cdCallback;
+            SET_GPR_U32(&invocation.context, 4, reason);
+            SET_GPR_U32(&invocation.context, 29, runtime->eeScheduler().invocationStackTop());
+            SET_GPR_U32(&invocation.context, 31, 0u);
+            runtime->eeScheduler().queueInvocation(std::move(invocation));
+        }
+
         constexpr uint32_t kCdStreamBlocking = 1u;
         constexpr uint32_t kDvdSectorsPerSecondX1 = 675u;
         constexpr uint32_t kDvdSectorsPerSecondX4 = kDvdSectorsPerSecondX1 * 4u;
@@ -317,6 +335,7 @@ namespace ps2_stubs
         {
             g_cdStreamingLbn = selected.lbn + selected.sectors;
             setReturnS32(ctx, 1); // command accepted/success
+            queueCdCallback(ctx, runtime, 1u); // SCECdFuncRead
             return;
         }
 
@@ -355,7 +374,9 @@ namespace ps2_stubs
 
     void sceCdCallback(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        setReturnS32(ctx, 0);
+        const uint32_t previous = g_cdCallback;
+        g_cdCallback = getRegU32(ctx, 4);
+        setReturnS32(ctx, static_cast<int32_t>(previous));
     }
 
     void sceCdChangeThreadPriority(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -675,11 +696,13 @@ namespace ps2_stubs
     {
         restartCdStreamAt(getRegU32(ctx, 4), runtime);
         setReturnS32(ctx, 1);
+        queueCdCallback(ctx, runtime, 2u); // SCECdFuncSeek
     }
 
     void sceCdStandby(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnS32(ctx, 1);
+        queueCdCallback(ctx, runtime, 3u); // SCECdFuncStandby
     }
 
     void sceCdStatus(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
