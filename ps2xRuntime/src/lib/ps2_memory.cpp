@@ -1641,18 +1641,26 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
     const uint32_t originalMadr = m_ioRegisters[channelBase + 0x10u] & 0x7FFFFFF0u;
     const uint32_t originalSadr = m_ioRegisters[channelBase + 0x80u] & 0x3FF0u;
 
-    uint32_t mainOffset = 0u;
-    try
-    {
-        mainOffset = translateAddress(originalMadr);
-    }
-    catch (const std::exception &)
-    {
-        return false;
-    }
+    // MADR may also name VU memory: SH2 copies VU0 data memory (0x11004000) to the scratchpad.
+    uint32_t vuOffset = 0u, vuLimit = 0u;
+    uint8_t *const vuMem = mapVuMemory(originalMadr, byteCount, vuOffset, vuLimit);
 
-    if (mainOffset > PS2_RAM_SIZE || byteCount > PS2_RAM_SIZE - mainOffset)
-        return false;
+    uint32_t mainOffset = 0u;
+    if (!vuMem)
+    {
+        try
+        {
+            mainOffset = translateAddress(originalMadr);
+        }
+        catch (const std::exception &)
+        {
+            return false;
+        }
+
+        if (mainOffset > PS2_RAM_SIZE || byteCount > PS2_RAM_SIZE - mainOffset)
+            return false;
+    }
+    uint8_t *const memory = vuMem ? vuMem + vuOffset : m_rdram + mainOffset;
 
     const bool fromScratchpad = channelBase == kSprFromChannel;
     uint32_t scratchOffset = originalSadr;
@@ -1664,12 +1672,13 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
         const uint32_t chunk = std::min(bytesLeft, scratchChunk);
         if (fromScratchpad)
         {
-            std::memcpy(m_rdram + mainOffset + copied, m_scratchpad + scratchOffset, chunk);
-            markModified(mainOffset + copied, chunk);
+            std::memcpy(memory + copied, m_scratchpad + scratchOffset, chunk);
+            if (!vuMem)
+                markModified(mainOffset + copied, chunk);
         }
         else
         {
-            std::memcpy(m_scratchpad + scratchOffset, m_rdram + mainOffset + copied, chunk);
+            std::memcpy(m_scratchpad + scratchOffset, memory + copied, chunk);
         }
 
         copied += chunk;
@@ -1681,7 +1690,7 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
     m_ioRegisters[channelBase + 0x20u] = 0u;
     m_ioRegisters[channelBase + 0x80u] = (originalSadr + byteCount) & 0x3FF0u;
     completeDmacChannel(channelBase, fromScratchpad ? 8u : 9u);
-    if (fromScratchpad)
+    if (fromScratchpad && !vuMem)
         advanceDmaStallAddress(kStallSourceFromSpr, mainOffset + byteCount);
     return true;
 }
