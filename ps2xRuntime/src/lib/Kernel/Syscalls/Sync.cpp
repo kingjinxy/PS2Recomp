@@ -113,8 +113,9 @@ namespace ps2_syscalls
 
     void PollSema(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        setReturnS32(ctx,
-                     scheduler(rdram, ctx, runtime).pollSemaphore(static_cast<int>(getRegU32(ctx, 4))));
+        // The EE kernel returns -1 (not KE_SEMA_ZERO) when the count is zero; the game's drain loop tests for -1.
+        const int result = scheduler(rdram, ctx, runtime).pollSemaphore(static_cast<int>(getRegU32(ctx, 4)));
+        setReturnS32(ctx, result == KE_SEMA_ZERO ? -1 : result);
     }
 
     void iPollSema(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
