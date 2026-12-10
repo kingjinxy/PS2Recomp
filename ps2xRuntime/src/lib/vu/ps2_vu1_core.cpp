@@ -91,18 +91,12 @@ void VU1Interpreter::resetScheduler()
     m_fdiv = {};
     m_efu = {};
     m_storePipeline = {};
-    m_vfWritePipeline = {};
-    m_viWritePipeline = {};
-    m_accWritePipeline = {};
     m_xgkick = {};
     m_vfReady = {};
     m_viReady = {};
     m_accReady = {};
-    m_vfLatestWrite = {};
-    m_viLatestWrite = {};
-    m_accLatestWrite = {};
     m_nextReady = UINT64_MAX;
-    m_nextWriteSequence = 0;
+    m_writesLand = 0;
     m_efuResourceReady = 0;
     m_workingClip = m_state.clip;
     m_viBranchBackupValue = 0;
@@ -202,11 +196,33 @@ void VU1Interpreter::applyDestAcc(const float *result, uint8_t dest)
 void VU1Interpreter::normalizeFmacResult(float *result, uint8_t dest,
                                          uint8_t laneFlags[4])
 {
+    // A single add, subtract or multiply (not a multiply-add), as an upper opcode or an accumulator one.
+    const uint8_t op = static_cast<uint8_t>(m_currentUpperInstruction & 0x3Fu);
+    const bool accumulator = op >= 0x3Cu;
+    const uint8_t code = accumulator ? static_cast<uint8_t>((m_currentUpperInstruction & 3u) | ((m_currentUpperInstruction >> 4) & 0x7Cu)) : op;
+    const bool single = code <= 0x07u || (code >= 0x18u && code <= 0x1Cu) || code == 0x1Eu || code == 0x20u ||
+                        code == 0x22u || code == 0x24u || code == 0x26u || code == 0x28u || code == 0x2Au ||
+                        code == 0x2Cu || (accumulator && code == 0x2Eu); // 0x2E is OPMULA there, OPMSUB otherwise
+
     for (uint32_t component = 0; component < 4u; ++component)
     {
         laneFlags[component] = 0u;
         if ((dest & laneForComponent(component)) == 0u)
             continue;
+
+        if (single)
+        {
+            // Rounding toward zero, a normal result below the largest float means the exact result was in
+            // range and not zero, so the sign is the only flag.
+            uint32_t bits = 0;
+            std::memcpy(&bits, &result[component], sizeof(bits));
+            const uint32_t magnitude = bits & 0x7FFFFFFFu;
+            if (magnitude >= 0x00800000u && magnitude < 0x7F7FFFFFu)
+            {
+                laneFlags[component] = (bits >> 31) ? 0x2u : 0u;
+                continue;
+            }
+        }
 
         long double exactResult = 0.0L;
         if (calculateFmacExactResult(component, exactResult))
@@ -681,82 +697,6 @@ void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8
     reportReservedInstruction(false, 0xFFFFFFFCu);
 }
 
-void VU1Interpreter::queueVfWrite(uint8_t reg, uint8_t laneMask,
-                                  const float value[4], uint32_t latency)
-{
-    if (reg == 0u || laneMask == 0u)
-        return;
-    for (PendingVfWrite &write : m_vfWritePipeline)
-    {
-        if (!write.valid)
-        {
-            write = {};
-            write.valid = true;
-            write.readyCycle = m_cycle + latency;
-            m_nextReady = std::min(m_nextReady, write.readyCycle);
-            write.sequence = ++m_nextWriteSequence;
-            write.reg = reg;
-            write.laneMask = laneMask;
-            std::copy(value, value + 4, write.value.begin());
-            for (uint32_t component = 0; component < 4u; ++component)
-            {
-                if ((laneMask & laneForComponent(component)) != 0u)
-                    m_vfLatestWrite[reg][component] = write.sequence;
-            }
-            return;
-        }
-    }
-    reportReservedInstruction(false, 0xFFFFFFF7u);
-}
-
-void VU1Interpreter::queueViWrite(uint8_t reg, int32_t value, uint32_t latency)
-{
-    if (reg == 0u)
-        return;
-    for (PendingViWrite &write : m_viWritePipeline)
-    {
-        if (!write.valid)
-        {
-            write = {};
-            write.valid = true;
-            write.readyCycle = m_cycle + latency;
-            m_nextReady = std::min(m_nextReady, write.readyCycle);
-            write.sequence = ++m_nextWriteSequence;
-            write.reg = reg;
-            write.value = value;
-            m_viLatestWrite[reg] = write.sequence;
-            return;
-        }
-    }
-    reportReservedInstruction(false, 0xFFFFFFF6u);
-}
-
-void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint32_t latency)
-{
-    if (laneMask == 0u)
-        return;
-    for (PendingAccWrite &write : m_accWritePipeline)
-    {
-        if (!write.valid)
-        {
-            write = {};
-            write.valid = true;
-            write.readyCycle = m_cycle + latency;
-            m_nextReady = std::min(m_nextReady, write.readyCycle);
-            write.sequence = ++m_nextWriteSequence;
-            write.laneMask = laneMask;
-            std::copy(value, value + 4, write.value.begin());
-            for (uint32_t component = 0; component < 4u; ++component)
-            {
-                if ((laneMask & laneForComponent(component)) != 0u)
-                    m_accLatestWrite[component] = write.sequence;
-            }
-            return;
-        }
-    }
-    reportReservedInstruction(true, 0xFFFFFFF5u);
-}
-
 void VU1Interpreter::commitReadyPipelines()
 {
     if (m_cycle < m_nextReady)
@@ -826,44 +766,6 @@ void VU1Interpreter::commitReadyPipelines()
         store = {};
     }
 
-    for (PendingVfWrite &write : m_vfWritePipeline)
-    {
-        if (!write.valid || !due(write.readyCycle))
-            continue;
-        for (uint32_t component = 0; component < 4u; ++component)
-        {
-            if ((write.laneMask & laneForComponent(component)) != 0u &&
-                m_vfLatestWrite[write.reg][component] == write.sequence)
-            {
-                m_state.vf[write.reg][component] = write.value[component];
-            }
-        }
-        write = {};
-    }
-
-    for (PendingViWrite &write : m_viWritePipeline)
-    {
-        if (!write.valid || !due(write.readyCycle))
-            continue;
-        if (m_viLatestWrite[write.reg] == write.sequence)
-            m_state.vi[write.reg] = static_cast<int16_t>(write.value);
-        write = {};
-    }
-
-    for (PendingAccWrite &write : m_accWritePipeline)
-    {
-        if (!write.valid || !due(write.readyCycle))
-            continue;
-        for (uint32_t component = 0; component < 4u; ++component)
-        {
-            if ((write.laneMask & laneForComponent(component)) != 0u &&
-                m_accLatestWrite[component] == write.sequence)
-            {
-                m_state.acc[component] = write.value[component];
-            }
-        }
-        write = {};
-    }
     m_nextReady = next;
 }
 
@@ -984,7 +886,7 @@ void VU1Interpreter::advanceTo(uint64_t targetCycle)
 
 bool VU1Interpreter::pipelinesPending() const
 {
-    if (m_fdiv.valid || m_xgkick.active)
+    if (m_fdiv.valid || m_xgkick.active || m_writesLand > m_cycle)
         return true;
     for (const ScalarPipelineEntry &entry : m_efu)
         if (entry.valid)
@@ -994,15 +896,6 @@ bool VU1Interpreter::pipelinesPending() const
             return true;
     for (const PendingStore &store : m_storePipeline)
         if (store.valid)
-            return true;
-    for (const PendingVfWrite &write : m_vfWritePipeline)
-        if (write.valid)
-            return true;
-    for (const PendingViWrite &write : m_viWritePipeline)
-        if (write.valid)
-            return true;
-    for (const PendingAccWrite &write : m_accWritePipeline)
-        if (write.valid)
             return true;
     return false;
 }
@@ -1074,6 +967,7 @@ void VU1Interpreter::markPairWrites(const DecodedInstructionPair &decoded)
         {
             if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
                 m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
+                m_writesLand = std::max(m_writesLand, m_cycle + latency);
         }
     }
 
@@ -1087,18 +981,25 @@ void VU1Interpreter::markPairWrites(const DecodedInstructionPair &decoded)
         {
             if ((upperWrite.lanes & laneForComponent(component)) != 0u)
                 m_vfReady[upperWrite.reg][component] = m_cycle + latency;
+                m_writesLand = std::max(m_writesLand, m_cycle + latency);
         }
     }
 
     for (uint32_t reg = 1; reg < m_viReady.size(); ++reg)
     {
         if ((decoded.lowerUsage.viWrite & (1u << reg)) != 0u)
+        {
             m_viReady[reg] = m_cycle + (decoded.lowerUsage.viLatency != 0u ? decoded.lowerUsage.viLatency : decoded.lowerUsage.latency);
+            m_writesLand = std::max(m_writesLand, m_viReady[reg]);
+        }
     }
     for (uint32_t component = 0; component < 4u; ++component)
     {
         if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
+        {
             m_accReady[component] = m_cycle + kAccForwardLatency;
+            m_writesLand = std::max(m_writesLand, m_accReady[component]);
+        }
     }
 }
 
@@ -1704,24 +1605,6 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
             }
         }
 
-        const VfAccess upperWrite = decoded.upperUsage.vfWrite;
-        const VfAccess lowerWrite = decoded.lowerUsage.vfWrite;
-        const bool hasUpperWrite = upperWrite.reg != 0u;
-        const bool hasLowerWrite = lowerWrite.reg != 0u && decoded.suppressedLowerVf != lowerWrite.reg;
-        const bool hasDistinctLowerWrite = hasLowerWrite && (!hasUpperWrite || lowerWrite.reg != upperWrite.reg);
-        float oldUpperVf[4]{};
-        float newUpperVf[4]{};
-        float oldLowerVf[4]{};
-        float newLowerVf[4]{};
-        float oldAcc[4]{};
-        float newAcc[4]{};
-        if (hasUpperWrite)
-            std::memcpy(oldUpperVf, m_state.vf[upperWrite.reg], sizeof(oldUpperVf));
-        if (hasDistinctLowerWrite)
-            std::memcpy(oldLowerVf, m_state.vf[lowerWrite.reg], sizeof(oldLowerVf));
-        if (decoded.upperUsage.accWrite != 0u)
-            std::memcpy(oldAcc, m_state.acc, sizeof(oldAcc));
-
         if (decoded.iBit)
         {
             execUpper(decoded.upper);
@@ -1756,44 +1639,10 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
 
         m_viBranchBackupValid = false;
 
-        if (hasUpperWrite)
-        {
-            std::memcpy(newUpperVf, m_state.vf[upperWrite.reg], sizeof(newUpperVf));
-            std::memcpy(m_state.vf[upperWrite.reg], oldUpperVf, sizeof(oldUpperVf));
-            const uint32_t latency =
-                decoded.upperUsage.vfLatency != 0u
-                    ? decoded.upperUsage.vfLatency
-                    : decoded.upperUsage.latency;
-            queueVfWrite(upperWrite.reg, upperWrite.lanes, newUpperVf, latency);
-        }
-        if (hasDistinctLowerWrite)
-        {
-            std::memcpy(newLowerVf, m_state.vf[lowerWrite.reg], sizeof(newLowerVf));
-            std::memcpy(m_state.vf[lowerWrite.reg], oldLowerVf, sizeof(oldLowerVf));
-            const uint32_t latency = decoded.lowerUsage.vfLatency != 0u
-                                         ? decoded.lowerUsage.vfLatency
-                                         : decoded.lowerUsage.latency;
-            queueVfWrite(lowerWrite.reg, lowerWrite.lanes, newLowerVf, latency);
-        }
-        if (decoded.upperUsage.accWrite != 0u)
-        {
-            std::memcpy(newAcc, m_state.acc, sizeof(newAcc));
-            std::memcpy(m_state.acc, oldAcc, sizeof(oldAcc));
-            // ACC is forwarded to the next upper instruction. Its arithmetic
-            // flags still use the normal four-cycle FMAC timeline.
-            queueAccWrite(decoded.upperUsage.accWrite, newAcc,
-                          kAccForwardLatency);
-        }
+        // VF, VI and ACC are updated at once: an instruction that reads one still in flight stalls until it
+        // lands (markPairWrites), so no program can see the old value.
         if (writtenVi != 0u)
-        {
-            const int32_t newVi = m_state.vi[writtenVi];
-            m_state.vi[writtenVi] = oldVi;
-            const uint32_t latency =
-                decoded.lowerUsage.viLatency != 0u
-                    ? decoded.lowerUsage.viLatency
-                    : decoded.lowerUsage.latency;
-            queueViWrite(writtenVi, newVi, latency);
-        }
+            m_state.vi[writtenVi] = static_cast<int16_t>(m_state.vi[writtenVi]);
 
         markPairWrites(decoded);
         if (writtenVi != 0u && decoded.lowerUsage.delaysNextBranchRead)

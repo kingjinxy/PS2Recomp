@@ -150,34 +150,6 @@ private:
         bool valid = false;
     };
 
-    struct PendingVfWrite
-    {
-        uint64_t readyCycle = 0;
-        uint64_t sequence = 0;
-        std::array<float, 4> value{};
-        uint8_t reg = 0;
-        uint8_t laneMask = 0;
-        bool valid = false;
-    };
-
-    struct PendingViWrite
-    {
-        uint64_t readyCycle = 0;
-        uint64_t sequence = 0;
-        int32_t value = 0;
-        uint8_t reg = 0;
-        bool valid = false;
-    };
-
-    struct PendingAccWrite
-    {
-        uint64_t readyCycle = 0;
-        uint64_t sequence = 0;
-        std::array<float, 4> value{};
-        uint8_t laneMask = 0;
-        bool valid = false;
-    };
-
     struct XgkickPipeline
     {
         static constexpr uint32_t kBufferSize = 0x10000u;
@@ -196,9 +168,6 @@ private:
     static constexpr uint32_t kAccForwardLatency = 1u;
     static constexpr uint32_t kMaxFlagEntries = 8u;
     static constexpr uint32_t kMaxPendingStores = 8u;
-    static constexpr uint32_t kMaxPendingVfWrites = 16u;
-    static constexpr uint32_t kMaxPendingViWrites = 8u;
-    static constexpr uint32_t kMaxPendingAccWrites = 8u;
     static constexpr uint32_t kMaxDecodedPairs = 0x4000u / 8u;
 
     Unit m_unit;
@@ -214,20 +183,14 @@ private:
     ScalarPipelineEntry m_fdiv{};
     std::array<ScalarPipelineEntry, 2> m_efu{};
     std::array<PendingStore, kMaxPendingStores> m_storePipeline{};
-    std::array<PendingVfWrite, kMaxPendingVfWrites> m_vfWritePipeline{};
-    std::array<PendingViWrite, kMaxPendingViWrites> m_viWritePipeline{};
-    std::array<PendingAccWrite, kMaxPendingAccWrites> m_accWritePipeline{};
     XgkickPipeline m_xgkick{};
     std::array<std::array<uint64_t, 4>, 32> m_vfReady{};
     std::array<uint64_t, 16> m_viReady{};
     std::array<uint64_t, 4> m_accReady{};
-    std::array<std::array<uint64_t, 4>, 32> m_vfLatestWrite{};
-    std::array<uint64_t, 16> m_viLatestWrite{};
-    std::array<uint64_t, 4> m_accLatestWrite{};
 
     uint64_t m_cycle = 0;
+    uint64_t m_writesLand = 0; // cycle at which the last register write in flight lands
     uint64_t m_nextReady = UINT64_MAX; // no pipeline entry is due before this cycle
-    uint64_t m_nextWriteSequence = 0;
     uint64_t m_efuResourceReady = 0;
     uint32_t m_workingClip = 0;
     uint32_t m_currentUpperInstruction = 0;
@@ -273,9 +236,6 @@ private:
     void queueQ(float value, uint32_t latency, uint32_t statusDi);
     void queueP(float value, uint32_t latency);
     void queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask);
-    void queueVfWrite(uint8_t reg, uint8_t laneMask, const float value[4], uint32_t latency);
-    void queueViWrite(uint8_t reg, int32_t value, uint32_t latency);
-    void queueAccWrite(uint8_t laneMask, const float value[4], uint32_t latency);
     void startXgkick(uint32_t qwordAddress);
 
     void resetScheduler();
