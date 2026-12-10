@@ -7,6 +7,7 @@ namespace ps2_stubs
     {
         constexpr uint8_t kPadModeDigital = 0x41;
         constexpr uint8_t kPadModeDualShock = 0x73;
+        constexpr uint8_t kPadModeDualShock2Pressure = 0x79; // type 7, nine words: buttons, sticks and twelve pressures
         constexpr uint8_t kPadAnalogCenter = 0x80;
         constexpr int32_t kPadTypeDigital = 4;
         constexpr int32_t kPadTypeDualShock = 7;
@@ -263,7 +264,7 @@ namespace ps2_stubs
         void fillPadStatus(uint8_t *data, const PadInputState &state, const PadPortState &portState)
         {
             std::memset(data, 0, 32);
-            data[1] = portState.analogMode ? kPadModeDualShock : kPadModeDigital;
+            data[1] = portState.analogMode ? (portState.pressureEnabled ? kPadModeDualShock2Pressure : kPadModeDualShock) : kPadModeDigital;
             data[2] = static_cast<uint8_t>(state.buttons & 0xFFu);
             data[3] = static_cast<uint8_t>((state.buttons >> 8) & 0xFFu);
             data[4] = state.rx;
@@ -682,7 +683,7 @@ namespace ps2_stubs
             }
         });
 
-        setReturnS32(ctx, 1);
+        setReturnS32(ctx, 32); // libpad returns the number of bytes read; SH2 stores it as the buffer's valid length
     }
 
     void scePadReqIntToStr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
