@@ -120,6 +120,15 @@ void register_ps2_float_semantics_tests()
             }
         });
 
+        tc.Run("CVT.W.S truncates toward zero and saturates by sign", [](TestCase &t)
+        {
+            t.Equals(FPU_CVT_W_S(15.5f), 15, "truncate, not round to even");
+            t.Equals(FPU_CVT_W_S(17.5f), 17, "truncate, not round to even");
+            t.Equals(FPU_CVT_W_S(-1.9f), -1, "toward zero");
+            t.Equals(FPU_CVT_W_S(2147483648.0f), INT32_MAX, "2^31 saturates high");
+            t.Equals(FPU_CVT_W_S(-3.0e9f), INT32_MIN, "large negative saturates low");
+        });
+
         tc.Run("exponent 255 is an ordinary exponent, not Inf or NaN", [](TestCase &t)
         {
             const float twoPow128 = floatOf(kTwoPow128);
