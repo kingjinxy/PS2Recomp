@@ -1247,7 +1247,9 @@ int EeScheduler::removeIrqHandler(bool dmac, uint32_t cause, int id)
     {
         handlers.erase(it);
     }
-    return KE_OK;
+    // The EE kernel returns how many handlers are left on the cause; games re-enable the interrupt only if non-zero.
+    return static_cast<int>(std::count_if(handlers.begin(), handlers.end(),
+                                          [cause](const auto &h) { return h.second.cause == cause; }));
 }
 
 int EeScheduler::setIrqHandlerEnabled(bool dmac, int id, bool enabled)
