@@ -782,6 +782,69 @@ void register_ps2_memory_tests()
             }
         });
 
+        tc.Run("VIF0 UNPACK V4-16 is stored and MSCAL/MSCNT start VU0", [](TestCase &t)
+        {
+            PS2Memory mem;
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            uint32_t calls = 0, startPc = 0, itop = 0;
+            bool resumed = false;
+            mem.setVu0MscalCallback([&](uint32_t pc, bool resume, uint32_t top)
+                                    { ++calls; startPc = pc; resumed = resume; itop = top; });
+
+            std::vector<uint8_t> packet;
+            appendU32(packet, makeVifCmd(0x04u, 0u, 5u));      // ITOP
+            appendU32(packet, makeVifCmd(0x6Du, 1u, 0x0001u)); // UNPACK V4-16 to quadword 1
+            appendU32(packet, 0x00020001u);
+            appendU32(packet, 0x00040003u);
+            appendU32(packet, makeVifCmd(0x14u, 0u, 4u)); // MSCAL 4
+            mem.processVIF0Data(packet.data(), static_cast<uint32_t>(packet.size()));
+
+            uint32_t lanes[4] = {};
+            std::memcpy(lanes, mem.getVU0Data() + 16u, sizeof(lanes));
+            t.Equals(lanes[0], 1u, "x");
+            t.Equals(lanes[3], 4u, "w");
+            t.Equals(calls, 1u, "MSCAL should start VU0");
+            t.Equals(startPc, 32u, "MSCAL address is in 8-byte units");
+            t.Equals(itop, 5u, "ITOPS reaches the program");
+
+            const uint32_t mscnt = makeVifCmd(0x17u, 0u, 0u);
+            mem.processVIF0Data(reinterpret_cast<const uint8_t *>(&mscnt), sizeof(mscnt));
+            t.IsTrue(calls == 2u && resumed, "MSCNT should resume VU0");
+        });
+
+        tc.Run("VIF UNPACK split across transfers is completed by the next one", [](TestCase &t)
+        {
+            PS2Memory mem;
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            std::vector<uint8_t> packet;
+            appendU32(packet, makeVifCmd(0x6Cu, 2u, 0u)); // UNPACK V4-32, two quadwords
+            for (uint32_t i = 1; i <= 8u; ++i)
+                appendU32(packet, i);
+            mem.processVIF1Data(packet.data(), 12u);
+            mem.processVIF1Data(packet.data() + 12u, static_cast<uint32_t>(packet.size()) - 12u);
+
+            uint32_t lanes[8] = {};
+            std::memcpy(lanes, mem.getVU1Data(), sizeof(lanes));
+            t.Equals(lanes[0], 1u, "first word");
+            t.Equals(lanes[7], 8u, "last word");
+        });
+
+        tc.Run("VIF UNPACK V4-5 expands to 8-bit colour", [](TestCase &t)
+        {
+            PS2Memory mem;
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            std::vector<uint8_t> packet;
+            appendU32(packet, makeVifCmd(0x6Fu, 1u, 0u));
+            appendU32(packet, 0x801Fu); // R=31, A=1
+            mem.processVIF1Data(packet.data(), static_cast<uint32_t>(packet.size()));
+
+            uint32_t lanes[4] = {};
+            std::memcpy(lanes, mem.getVU1Data(), sizeof(lanes));
+            t.Equals(lanes[0], 0xF8u, "R");
+            t.Equals(lanes[1], 0u, "G");
+            t.Equals(lanes[3], 0x80u, "A");
+        });
+
         tc.Run("VIF irq command sets STAT.INT and CODE until FBRST.STC clears it", [](TestCase &t)
         {
             PS2Memory mem;
@@ -2213,7 +2276,7 @@ void register_ps2_memory_tests()
                      "tag high-half VIFcodes must stay hidden when CHCR.TTE is clear");
         });
 
-        tc.Run("VIF1 packet builders keep chain qwc live before terminate", [](TestCase &t)
+        tc.Run("VIF1 packet builders add the chain qwc on terminate", [](TestCase &t)
         {
             PS2Memory mem;
             t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
@@ -2256,7 +2319,10 @@ void register_ps2_memory_tests()
 
             uint32_t dmaTagWord = 0u;
             std::memcpy(&dmaTagWord, rdram + kBaseAddr, sizeof(dmaTagWord));
-            t.Equals(dmaTagWord & 0xFFFFu, 1u, "live packet head qwc should reflect one qword before terminate");
+            t.Equals(dmaTagWord & 0xFFFFu, 0u, "libpkt leaves the DMA tag qwc alone until terminate");
+            ps2_stubs::sceVif1PkTerminate(rdram, &ctx, nullptr);
+            std::memcpy(&dmaTagWord, rdram + kBaseAddr, sizeof(dmaTagWord));
+            t.Equals(dmaTagWord & 0xFFFFu, 1u, "terminate should add the one qword");
 
             std::vector<std::vector<uint8_t>> captured;
             mem.setGifPacketCallback([&](const uint8_t *data, uint32_t sizeBytes)

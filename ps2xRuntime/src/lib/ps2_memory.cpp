@@ -2,6 +2,7 @@
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
 #include "ps2_log.h"
+#include "runtime/ps2_dropped.h"
 #include <atomic>
 #include <cstring>
 #include <limits>
@@ -335,6 +336,8 @@ bool PS2Memory::initialize(size_t ramSize)
     m_vif1PendingPath2ImageQwc = 0u;
     m_vif1PendingPath2DirectHl = false;
     m_vif1DirectRemainQw = 0u;
+    m_vif0Pending.clear();
+    m_vif1Pending.clear();
     resetEeTimers();
 
     try
@@ -1254,6 +1257,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                 m_vif1PendingPath2ImageQwc = 0u;
                 m_vif1PendingPath2DirectHl = false;
                 m_vif1DirectRemainQw = 0u;
+                m_vif1Pending.clear();
                 m_path3Masked = false;
                 if (wasPath3Masked)
                     flushMaskedPath3Packets();
@@ -1321,6 +1325,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
             const bool dmacEnabled = (dctrlIt == m_ioRegisters.end()) || ((dctrlIt->second & 0x1u) != 0u);
             if (!dmacEnabled)
             {
+                ps2Dropped("DMA start with DMAC disabled, channel", address);
                 return true;
             }
 
@@ -1355,6 +1360,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 
                 uint32_t chcr = value;
                 uint32_t mode = (chcr >> 2) & 0x3;
+
+                if (mode > 1u)
+                    ps2Dropped("DMA mode 2/3, channel|mode", channelBase | mode);
 
                 if (mode == 0 && qwc > 0)
                 {
@@ -1604,6 +1612,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                     processPendingTransfers();
                 }
             }
+            else
+                ps2Dropped("DMA channel/mode not transferred, channel|chcr", channelBase | ((value >> 2) & 0x3u));
         }
         return true;
     }
@@ -2063,6 +2073,7 @@ void PS2Memory::processPendingTransfers()
             }
             catch (const std::exception &)
             {
+                ps2Dropped("DMA source address invalid", p.srcAddr);
                 continue;
             }
             if (p.fromScratchpad)
@@ -2125,6 +2136,7 @@ void PS2Memory::processPendingTransfers()
             }
             catch (const std::exception &)
             {
+                ps2Dropped("DMA source address invalid", p.srcAddr);
                 continue;
             }
             if (p.fromScratchpad)
@@ -2183,6 +2195,7 @@ void PS2Memory::processPendingTransfers()
             }
             catch (const std::exception &)
             {
+                ps2Dropped("DMA source address invalid", p.srcAddr);
                 continue;
             }
             if (p.fromScratchpad)

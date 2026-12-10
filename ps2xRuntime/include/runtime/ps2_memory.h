@@ -334,6 +334,10 @@ public:
     using Vu1MscntCallback = std::function<void(uint32_t top, uint32_t itop)>;
     void setVu1MscntCallback(Vu1MscntCallback cb) { m_vu1MscntCallback = std::move(cb); }
 
+    // VIF0 MSCAL/MSCNT. resume is MSCNT: continue from where VU0 stopped, ignoring startPC.
+    using Vu0MscalCallback = std::function<void(uint32_t startPC, bool resume, uint32_t itop)>;
+    void setVu0MscalCallback(Vu0MscalCallback cb) { m_vu0MscalCallback = std::move(cb); }
+
     uint8_t *getVU1Code() { return m_vu1Code; }
     const uint8_t *getVU1Code() const { return m_vu1Code; }
     uint8_t *getVU1Data() { return m_vu1Data; }
@@ -422,6 +426,8 @@ public:
     uint32_t m_vif1PendingPath2ImageQwc = 0u;
     bool m_vif1PendingPath2DirectHl = false;
     uint32_t m_vif1DirectRemainQw = 0u;
+    std::vector<uint8_t> m_vif0Pending, m_vif1Pending; // command split across DMA transfers
+    Vu0MscalCallback m_vu0MscalCallback;
     std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
 
     struct PendingTransfer

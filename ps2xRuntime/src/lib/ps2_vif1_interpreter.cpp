@@ -1,5 +1,6 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_dropped.h"
 #include <cstring>
 
 enum VIFCmd : uint8_t
@@ -81,6 +82,233 @@ namespace
     }
 }
 
+namespace
+{
+    // Source bytes an UNPACK consumes, padded to a word.
+    uint32_t vifUnpackBytes(const VIFRegisters &regs, uint8_t opcode, uint8_t num)
+    {
+        const uint8_t vn = (opcode >> 2) & 0x3;
+        const uint8_t vl = opcode & 0x3;
+        const uint32_t bitsPerVector = (vl == 3 && vn == 3) ? 16u : (vn + 1u) * (vl == 0 ? 32u : vl == 2 ? 8u : 16u);
+        const uint32_t count = (num == 0u) ? 256u : num; // NUM==0 means 256 writes
+        uint32_t cl = regs.cycle & 0xFFu;
+        uint32_t wl = (regs.cycle >> 8) & 0xFFu;
+        cl = cl ? cl : 1u;
+        wl = wl ? wl : 1u;
+        const uint32_t sourceCount = (cl < wl) ? (count / wl) * cl + std::min(count % wl, cl) : count;
+        return (sourceCount * ((bitsPerVector + 7u) / 8u) + 3u) & ~3u;
+    }
+
+    // Writes one UNPACK into VU data memory. vuAddr is in quadwords and wraps at addrMask.
+    void vifUnpack(VIFRegisters &regs, uint8_t *vuData, uint32_t addrMask, uint32_t vuAddr,
+                   uint8_t opcode, bool zeroExtend, uint8_t num, const uint8_t *srcBase)
+    {
+        const uint8_t vn = (opcode >> 2) & 0x3;
+        const uint8_t vl = opcode & 0x3;
+        const bool maskEnable = (opcode & 0x10u) != 0u;
+        const int components = vn + 1;
+        const int bitsPerComponent = vl == 0 ? 32 : vl == 2 ? 8 : (vl == 3 && vn == 3) ? 4 : 16;
+        const uint32_t bytesPerVector = ((vl == 3 && vn == 3 ? 16 : components * bitsPerComponent) + 7) / 8;
+        const uint32_t writeVectorCount = (num == 0u) ? 256u : num;
+        uint32_t cl = regs.cycle & 0xFFu;
+        uint32_t wl = (regs.cycle >> 8) & 0xFFu;
+        cl = cl ? cl : 1u;
+        wl = wl ? wl : 1u;
+        const uint32_t sourceVectorCount = (cl < wl) ? (writeVectorCount / wl) * cl + std::min(writeVectorCount % wl, cl) : writeVectorCount;
+
+    uint32_t srcIndex = 0u;
+    for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
+    {
+        const uint32_t cyclePos = writeIndex % wl;
+        const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
+
+        uint32_t destVec = 0;
+        if (cl >= wl)
+        {
+            destVec = (vuAddr + (writeIndex / wl) * cl + cyclePos) & addrMask;
+        }
+        else
+        {
+            destVec = (vuAddr + writeIndex) & addrMask;
+        }
+
+        const uint32_t destOff = destVec * 16u;
+
+        uint32_t lanes[4] = {0u, 0u, 0u, 0u};
+        std::memcpy(lanes, vuData + destOff, sizeof(lanes));
+        uint32_t decompressed[4] = {lanes[0], lanes[1], lanes[2], lanes[3]};
+        bool decoded = false;
+
+        const uint8_t *srcVec = nullptr;
+        if (sourceAvailable && srcIndex < sourceVectorCount)
+        {
+            srcVec = srcBase + srcIndex * bytesPerVector;
+            ++srcIndex;
+            decoded = true;
+        }
+
+        auto extend16 = [&](uint16_t raw) -> uint32_t
+        {
+            if (zeroExtend)
+                return static_cast<uint32_t>(raw);
+            return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(raw)));
+        };
+
+        auto extend8 = [&](uint8_t raw) -> uint32_t
+        {
+            if (zeroExtend)
+                return static_cast<uint32_t>(raw);
+            return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(raw)));
+        };
+
+        bool handledFormat = true;
+        if (!decoded)
+        {
+            handledFormat = false;
+        }
+        else if (vl == 0u)
+        {
+            if (components == 1)
+            {
+                uint32_t scalar = 0;
+                std::memcpy(&scalar, srcVec, sizeof(scalar));
+                decompressed[0] = scalar;
+                decompressed[1] = scalar;
+                decompressed[2] = scalar;
+                decompressed[3] = scalar;
+            }
+            else
+            {
+                const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
+                for (uint32_t c = 0; c < limit; ++c)
+                {
+                    uint32_t scalar = 0;
+                    std::memcpy(&scalar, srcVec + c * 4u, sizeof(scalar));
+                    decompressed[c] = scalar;
+                }
+            }
+        }
+        else if (vl == 1u)
+        {
+            if (components == 1)
+            {
+                uint16_t raw = 0;
+                std::memcpy(&raw, srcVec, sizeof(raw));
+                const uint32_t scalar = extend16(raw);
+                decompressed[0] = scalar;
+                decompressed[1] = scalar;
+                decompressed[2] = scalar;
+                decompressed[3] = scalar;
+            }
+            else
+            {
+                const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
+                for (uint32_t c = 0; c < limit; ++c)
+                {
+                    uint16_t raw = 0;
+                    std::memcpy(&raw, srcVec + c * 2u, sizeof(raw));
+                    decompressed[c] = extend16(raw);
+                }
+            }
+        }
+        else if (vl == 2u)
+        {
+            if (components == 1)
+            {
+                const uint32_t scalar = extend8(srcVec[0]);
+                decompressed[0] = scalar;
+                decompressed[1] = scalar;
+                decompressed[2] = scalar;
+                decompressed[3] = scalar;
+            }
+            else
+            {
+                const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
+                for (uint32_t c = 0; c < limit; ++c)
+                {
+                    decompressed[c] = extend8(srcVec[c]);
+                }
+            }
+        }
+        else if (vl == 3u && vn == 3u)
+        {
+            // V4-5: packed color-like format in a single 16-bit value.
+            uint16_t packed = 0;
+            std::memcpy(&packed, srcVec, sizeof(packed));
+            decompressed[0] = (packed & 0x1Fu) << 3;
+            decompressed[1] = ((packed >> 5) & 0x1Fu) << 3;
+            decompressed[2] = ((packed >> 10) & 0x1Fu) << 3;
+            decompressed[3] = ((packed >> 15) & 0x01u) << 7;
+        }
+        else
+        {
+            handledFormat = false;
+        }
+
+        if (!handledFormat && decoded)
+            ps2Dropped("vif1 unpack unknown format, opcode", opcode);
+
+        // Unknown compressed format fallback: preserve legacy raw-copy behavior.
+        if (!handledFormat && decoded && !maskEnable && (regs.mode == 0u || regs.mode == 3u))
+        {
+            uint32_t copyBytes = (bytesPerVector < 16u) ? bytesPerVector : 16u;
+            std::memcpy(vuData + destOff, srcVec, copyBytes);
+            continue;
+        }
+
+        const bool canAdd = (vl != 3u || vn != 3u);
+        const uint32_t mode = regs.mode & 3u;
+        const uint32_t colIdx = (cyclePos > 3u) ? 3u : cyclePos;
+        const uint32_t maskCycle = (cyclePos > 3u) ? 3u : cyclePos;
+
+        for (uint32_t field = 0u; field < 4u; ++field)
+        {
+            uint32_t maskSpec = 0u;
+            if (maskEnable)
+            {
+                const uint32_t shift = ((maskCycle * 4u) + field) * 2u;
+                maskSpec = (regs.mask >> shift) & 0x3u;
+            }
+
+            // In fill-write cycles with suspended source reads, treat raw-data selections as row-fill.
+            if (!decoded && maskSpec == 0u)
+                maskSpec = 1u;
+
+            uint32_t writeVal = lanes[field];
+            if (maskSpec == 0u)
+            {
+                if (handledFormat)
+                {
+                    writeVal = decompressed[field];
+                    if (canAdd && (mode == 1u || mode == 2u))
+                    {
+                        writeVal = writeVal + regs.row[field];
+                        if (mode == 2u)
+                            regs.row[field] = writeVal;
+                    }
+                }
+            }
+            else if (maskSpec == 1u)
+            {
+                writeVal = regs.row[field];
+            }
+            else if (maskSpec == 2u)
+            {
+                writeVal = regs.col[colIdx];
+            }
+            else
+            {
+                continue; // write-protect
+            }
+
+            lanes[field] = writeVal;
+        }
+
+        std::memcpy(vuData + destOff, lanes, sizeof(lanes));
+    }
+    }
+}
+
 void PS2Memory::processVIF0Data(uint32_t srcPhys, uint32_t sizeBytes)
 {
     if (sizeBytes == 0u || srcPhys >= PS2_RAM_SIZE)
@@ -98,9 +326,20 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
     if (sizeBytes == 0u)
         return;
 
+    std::vector<uint8_t> joined;
+    if (!m_vif0Pending.empty())
+    {
+        joined.swap(m_vif0Pending);
+        joined.insert(joined.end(), data, data + sizeBytes);
+        data = joined.data();
+        sizeBytes = static_cast<uint32_t>(joined.size());
+    }
     uint32_t pos = 0;
     while (pos + 4 <= sizeBytes)
     {
+        const uint32_t cmdPos = pos;
+        // A command cut off by the end of this transfer is finished by the next one.
+        auto stash = [&] { m_vif0Pending.assign(data + cmdPos, data + sizeBytes); };
         uint32_t cmd = 0u;
         std::memcpy(&cmd, data + pos, sizeof(cmd));
         pos += 4u;
@@ -147,7 +386,10 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_STMASK)
         {
             if (pos + 4u > sizeBytes)
+            {
+                stash();
                 break;
+            }
             std::memcpy(&vif0_regs.mask, data + pos, sizeof(vif0_regs.mask));
             pos += 4u;
             continue;
@@ -155,7 +397,10 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_STROW)
         {
             if (pos + 16u > sizeBytes)
+            {
+                stash();
                 break;
+            }
             std::memcpy(vif0_regs.row, data + pos, 16u);
             pos += 16u;
             continue;
@@ -163,7 +408,10 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_STCOL)
         {
             if (pos + 16u > sizeBytes)
+            {
+                stash();
                 break;
+            }
             std::memcpy(vif0_regs.col, data + pos, 16u);
             pos += 16u;
             continue;
@@ -173,111 +421,51 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
             const uint32_t destAddr = static_cast<uint32_t>(imm & 0x1FFu) * 8u;
             const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
             const uint32_t mpgBytes = instructionCount * 8u;
+            if (pos + mpgBytes > sizeBytes)
+            {
+                stash();
+                break;
+            }
             uint32_t copyBytes = 0u;
             if (m_vu0Code && destAddr < PS2_VU0_CODE_SIZE && mpgBytes > 0u)
             {
                 copyBytes = mpgBytes;
                 if (destAddr + copyBytes > PS2_VU0_CODE_SIZE)
                     copyBytes = PS2_VU0_CODE_SIZE - destAddr;
-                if (pos + copyBytes <= sizeBytes)
-                {
-                    std::memcpy(m_vu0Code + destAddr, data + pos, copyBytes);
-                    markVU0CodeModified();
-                }
+                std::memcpy(m_vu0Code + destAddr, data + pos, copyBytes);
+                markVU0CodeModified();
             }
 
             pos += mpgBytes;
-            if (pos > sizeBytes)
-                break;
             continue;
         }
         else if ((opcode & 0x60u) == 0x60u)
         {
-            const uint8_t vn = static_cast<uint8_t>((opcode >> 2) & 0x3u);
-            const uint8_t vl = static_cast<uint8_t>(opcode & 0x3u);
-            const int components = static_cast<int>(vn) + 1;
-            int bitsPerComponent = 32;
-            switch (vl)
+            const uint32_t totalBytes = vifUnpackBytes(vif0_regs, opcode, num);
+            if (pos + totalBytes > sizeBytes)
             {
-            case 0:
-                bitsPerComponent = 32;
-                break;
-            case 1:
-                bitsPerComponent = 16;
-                break;
-            case 2:
-                bitsPerComponent = 8;
-                break;
-            case 3:
-                bitsPerComponent = (vn == 3u) ? 4 : 16;
-                break;
-            default:
+                stash();
                 break;
             }
-            const int bitsPerVector = (vl == 3u && vn == 3u) ? 16 : (components * bitsPerComponent);
-            uint32_t bytesPerVector = static_cast<uint32_t>((bitsPerVector + 7) / 8);
-            const uint32_t writeVectorCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
-            uint32_t cl = vif0_regs.cycle & 0xFFu;
-            uint32_t wl = (vif0_regs.cycle >> 8) & 0xFFu;
-            if (cl == 0u)
-                cl = 1u;
-            if (wl == 0u)
-                wl = 1u;
-            uint32_t sourceVectorCount = writeVectorCount;
-            if (cl < wl)
-            {
-                const uint32_t fullBlocks = writeVectorCount / wl;
-                uint32_t remainder = writeVectorCount % wl;
-                if (remainder > cl)
-                    remainder = cl;
-                sourceVectorCount = fullBlocks * cl + remainder;
-            }
-            uint32_t totalBytes = sourceVectorCount * bytesPerVector;
-            totalBytes = (totalBytes + 3u) & ~3u;
-
-            if (m_vu0Data && pos + totalBytes <= sizeBytes && vl == 0u)
-            {
-                uint32_t vuAddr = static_cast<uint32_t>(imm & 0x3FFu);
-                if ((imm & 0x8000u) != 0u)
-                    vuAddr = (vuAddr + (vif0_regs.tops & 0x3FFu)) & 0x3FFu;
-                const uint8_t *srcBase = data + pos;
-                uint32_t srcIndex = 0u;
-                for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
-                {
-                    const uint32_t cyclePos = writeIndex % wl;
-                    const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
-                    uint32_t destVec = (cl >= wl) ? ((vuAddr + (writeIndex / wl) * cl + cyclePos) & 0x3FFu)
-                                                  : ((vuAddr + writeIndex) & 0x3FFu);
-                    const uint32_t destOff = destVec * 16u;
-                    if (destOff + 16u > PS2_VU0_DATA_SIZE)
-                    {
-                        if (sourceAvailable && srcIndex < sourceVectorCount)
-                            ++srcIndex;
-                        continue;
-                    }
-                    if (!sourceAvailable || srcIndex >= sourceVectorCount)
-                        continue;
-                    const uint8_t *srcVec = srcBase + srcIndex * bytesPerVector;
-                    ++srcIndex;
-                    uint32_t lanes[4] = {0u, 0u, 0u, 0u};
-                    std::memcpy(lanes, m_vu0Data + destOff, sizeof(lanes));
-                    const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
-                    for (uint32_t c = 0; c < limit; ++c)
-                    {
-                        uint32_t scalar = 0u;
-                        std::memcpy(&scalar, srcVec + c * 4u, sizeof(scalar));
-                        lanes[c] = scalar;
-                    }
-                    _mm_storeu_si128(reinterpret_cast<__m128i *>(m_vu0Data + destOff), _mm_loadu_si128(reinterpret_cast<const __m128i *>(lanes)));
-                }
-            }
+            // VIF0 has no TOPS register, so the FLG bit is ignored.
+            if (m_vu0Data)
+                vifUnpack(vif0_regs, m_vu0Data, PS2_VU0_DATA_SIZE / 16u - 1u, imm & 0x3FFu,
+                          opcode, (imm & 0x4000u) != 0u, num, data + pos);
             pos += totalBytes;
-            if (pos > sizeBytes)
-                break;
+            continue;
+        }
+        else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF || opcode == VIF_MSCNT)
+        {
+            vif0_regs.itop = vif0_regs.itops & 0x3FFu;
+            if (m_vu0MscalCallback)
+                m_vu0MscalCallback(imm * 8u, opcode == VIF_MSCNT, vif0_regs.itop);
+            else
+                ps2Dropped("vif0 MSCAL without a VU0", opcode);
             continue;
         }
         else
         {
+            ps2Dropped("vif0 opcode (rest of stream abandoned)", opcode);
             break;
         }
     }
@@ -299,6 +487,15 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
 {
     if (sizeBytes == 0u)
         return;
+
+    std::vector<uint8_t> joined;
+    if (!m_vif1Pending.empty())
+    {
+        joined.swap(m_vif1Pending);
+        joined.insert(joined.end(), data, data + sizeBytes);
+        data = joined.data();
+        sizeBytes = static_cast<uint32_t>(joined.size());
+    }
 
     // DIRECT payload: continues a GIF IMAGE whose tag came earlier (PATH2 keeps the image state between DIRECTs), or is a new GIF packet.
     auto feedDirectPayload = [&](const uint8_t *src, uint32_t qw, bool directHl)
@@ -332,12 +529,16 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
 
     while (pos + 4 <= sizeBytes)
     {
+        const uint32_t cmdPos = pos;
+        // A command cut off by the end of this transfer is finished by the next one.
+        auto stash = [&] { m_vif1Pending.assign(data + cmdPos, data + sizeBytes); };
         if (m_vif1DirectRemainQw != 0u)
         {
             // The rest of a DIRECT payload that did not fit in the previous call.
             const uint32_t takeQw = std::min<uint32_t>(m_vif1DirectRemainQw, (sizeBytes - pos) / 16u);
             if (takeQw == 0u)
             {
+                stash();
                 break;
             }
             feedDirectPayload(data + pos, takeQw, m_vif1PendingPath2DirectHl);
@@ -456,7 +657,10 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_STMASK)
         {
             if (pos + 4 > sizeBytes)
+            {
+                stash();
                 break;
+            }
             uint32_t maskValue = 0;
             std::memcpy(&maskValue, data + pos, sizeof(maskValue));
             vif1_regs.mask = maskValue;
@@ -466,7 +670,10 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_STROW)
         {
             if (pos + 16 > sizeBytes)
+            {
+                stash();
                 break;
+            }
             std::memcpy(vif1_regs.row, data + pos, 16);
             pos += 16;
             continue;
@@ -474,7 +681,10 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_STCOL)
         {
             if (pos + 16 > sizeBytes)
+            {
+                stash();
                 break;
+            }
             std::memcpy(vif1_regs.col, data + pos, 16);
             pos += 16;
             continue;
@@ -484,20 +694,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             uint32_t destAddr = (uint32_t)imm * 8u;
             const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
             const uint32_t mpgBytes = instructionCount * 8u;
+            if (pos + mpgBytes > sizeBytes)
+            {
+                stash();
+                break;
+            }
             if (m_vu1Code && destAddr < PS2_VU1_CODE_SIZE && mpgBytes > 0)
             {
                 uint32_t copyBytes = mpgBytes;
                 if (destAddr + copyBytes > PS2_VU1_CODE_SIZE)
                     copyBytes = PS2_VU1_CODE_SIZE - destAddr;
-                if (pos + copyBytes <= sizeBytes)
-                {
-                    std::memcpy(m_vu1Code + destAddr, data + pos, copyBytes);
-                    markVU1CodeModified();
-                }
+                std::memcpy(m_vu1Code + destAddr, data + pos, copyBytes);
+                markVU1CodeModified();
             }
+            else
+                ps2Dropped("vif1 MPG out of range, address", destAddr);
             pos += mpgBytes;
-            if (pos > sizeBytes)
-                break;
             continue;
         }
         else if (opcode == VIF_DIRECT || opcode == VIF_DIRECTHL)
@@ -520,265 +732,24 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         }
         else if ((opcode & 0x60) == 0x60)
         {
-            uint8_t vn = (opcode >> 2) & 0x3;
-            uint8_t vl = opcode & 0x3;
-            const bool maskEnable = (opcode & 0x10u) != 0u;
-            int components = vn + 1;
-            int bitsPerComponent = 32;
-            switch (vl)
+            const uint32_t totalBytes = vifUnpackBytes(vif1_regs, opcode, num);
+            if (pos + totalBytes > sizeBytes)
             {
-            case 0:
-                bitsPerComponent = 32;
-                break;
-            case 1:
-                bitsPerComponent = 16;
-                break;
-            case 2:
-                bitsPerComponent = 8;
-                break;
-            case 3:
-                bitsPerComponent = (vn == 3) ? 4 : 16;
-                break;
-            default:
+                stash();
                 break;
             }
-            int bitsPerVector = (vl == 3 && vn == 3) ? 16 : (components * bitsPerComponent);
-            uint32_t bytesPerVector = (bitsPerVector + 7) / 8;
-            // UNPACK semantics: NUM is 8-bit and NUM==0 means 256 vectors (writes).
-            const uint32_t writeVectorCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
-
-            // STCYCL controls write cycles for UNPACK.
-            uint32_t cl = vif1_regs.cycle & 0xFFu;
-            uint32_t wl = (vif1_regs.cycle >> 8) & 0xFFu;
-            if (cl == 0u)
-                cl = 1u;
-            if (wl == 0u)
-                wl = 1u;
-
-            uint32_t sourceVectorCount = writeVectorCount;
-            if (cl < wl)
-            {
-                const uint32_t fullBlocks = writeVectorCount / wl;
-                uint32_t remainder = writeVectorCount % wl;
-                if (remainder > cl)
-                    remainder = cl;
-                sourceVectorCount = fullBlocks * cl + remainder;
-            }
-
-            uint32_t totalBytes = sourceVectorCount * bytesPerVector;
-            totalBytes = (totalBytes + 3) & ~3u;
-
-            uint32_t vuAddr = (uint32_t)imm & 0x3FFu;
+            uint32_t vuAddr = imm & 0x3FFu;
             if ((imm & 0x8000u) != 0u)
-                vuAddr = (vuAddr + (vif1_regs.tops & 0x3FFu)) & 0x3FFu;
-
-            const bool zeroExtend = (imm & 0x4000u) != 0u;
-
-            if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
-            {
-                const uint8_t *srcBase = data + pos;
-                uint32_t srcIndex = 0u;
-                for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
-                {
-                    const uint32_t cyclePos = writeIndex % wl;
-                    const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
-
-                    uint32_t destVec = 0;
-                    if (cl >= wl)
-                    {
-                        destVec = (vuAddr + (writeIndex / wl) * cl + cyclePos) & 0x3FFu;
-                    }
-                    else
-                    {
-                        destVec = (vuAddr + writeIndex) & 0x3FFu;
-                    }
-
-                    uint32_t destOff = destVec * 16u;
-                    if (destOff + 16u > PS2_VU1_DATA_SIZE)
-                    {
-                        if (sourceAvailable && srcIndex < sourceVectorCount)
-                            ++srcIndex;
-                        continue;
-                    }
-
-                    uint32_t lanes[4] = {0u, 0u, 0u, 0u};
-                    std::memcpy(lanes, m_vu1Data + destOff, sizeof(lanes));
-                    uint32_t decompressed[4] = {lanes[0], lanes[1], lanes[2], lanes[3]};
-                    bool decoded = false;
-
-                    const uint8_t *srcVec = nullptr;
-                    if (sourceAvailable && srcIndex < sourceVectorCount)
-                    {
-                        srcVec = srcBase + srcIndex * bytesPerVector;
-                        ++srcIndex;
-                        decoded = true;
-                    }
-
-                    auto extend16 = [&](uint16_t raw) -> uint32_t
-                    {
-                        if (zeroExtend)
-                            return static_cast<uint32_t>(raw);
-                        return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(raw)));
-                    };
-
-                    auto extend8 = [&](uint8_t raw) -> uint32_t
-                    {
-                        if (zeroExtend)
-                            return static_cast<uint32_t>(raw);
-                        return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(raw)));
-                    };
-
-                    bool handledFormat = true;
-                    if (!decoded)
-                    {
-                        handledFormat = false;
-                    }
-                    else if (vl == 0u)
-                    {
-                        if (components == 1)
-                        {
-                            uint32_t scalar = 0;
-                            std::memcpy(&scalar, srcVec, sizeof(scalar));
-                            decompressed[0] = scalar;
-                            decompressed[1] = scalar;
-                            decompressed[2] = scalar;
-                            decompressed[3] = scalar;
-                        }
-                        else
-                        {
-                            const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
-                            for (uint32_t c = 0; c < limit; ++c)
-                            {
-                                uint32_t scalar = 0;
-                                std::memcpy(&scalar, srcVec + c * 4u, sizeof(scalar));
-                                decompressed[c] = scalar;
-                            }
-                        }
-                    }
-                    else if (vl == 1u)
-                    {
-                        if (components == 1)
-                        {
-                            uint16_t raw = 0;
-                            std::memcpy(&raw, srcVec, sizeof(raw));
-                            const uint32_t scalar = extend16(raw);
-                            decompressed[0] = scalar;
-                            decompressed[1] = scalar;
-                            decompressed[2] = scalar;
-                            decompressed[3] = scalar;
-                        }
-                        else
-                        {
-                            const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
-                            for (uint32_t c = 0; c < limit; ++c)
-                            {
-                                uint16_t raw = 0;
-                                std::memcpy(&raw, srcVec + c * 2u, sizeof(raw));
-                                decompressed[c] = extend16(raw);
-                            }
-                        }
-                    }
-                    else if (vl == 2u)
-                    {
-                        if (components == 1)
-                        {
-                            const uint32_t scalar = extend8(srcVec[0]);
-                            decompressed[0] = scalar;
-                            decompressed[1] = scalar;
-                            decompressed[2] = scalar;
-                            decompressed[3] = scalar;
-                        }
-                        else
-                        {
-                            const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
-                            for (uint32_t c = 0; c < limit; ++c)
-                            {
-                                decompressed[c] = extend8(srcVec[c]);
-                            }
-                        }
-                    }
-                    else if (vl == 3u && vn == 3u)
-                    {
-                        // V4-5: packed color-like format in a single 16-bit value.
-                        uint16_t packed = 0;
-                        std::memcpy(&packed, srcVec, sizeof(packed));
-                        decompressed[0] = packed & 0x1Fu;
-                        decompressed[1] = (packed >> 5) & 0x1Fu;
-                        decompressed[2] = (packed >> 10) & 0x1Fu;
-                        decompressed[3] = (packed >> 15) & 0x01u;
-                    }
-                    else
-                    {
-                        handledFormat = false;
-                    }
-
-                    // Unknown compressed format fallback: preserve legacy raw-copy behavior.
-                    if (!handledFormat && decoded && !maskEnable && (vif1_regs.mode == 0u || vif1_regs.mode == 3u))
-                    {
-                        uint32_t copyBytes = (bytesPerVector < 16u) ? bytesPerVector : 16u;
-                        std::memcpy(m_vu1Data + destOff, srcVec, copyBytes);
-                        continue;
-                    }
-
-                    const bool canAdd = (vl != 3u || vn != 3u);
-                    const uint32_t mode = vif1_regs.mode & 3u;
-                    const uint32_t colIdx = (cyclePos > 3u) ? 3u : cyclePos;
-                    const uint32_t maskCycle = (cyclePos > 3u) ? 3u : cyclePos;
-
-                    for (uint32_t field = 0u; field < 4u; ++field)
-                    {
-                        uint32_t maskSpec = 0u;
-                        if (maskEnable)
-                        {
-                            const uint32_t shift = ((maskCycle * 4u) + field) * 2u;
-                            maskSpec = (vif1_regs.mask >> shift) & 0x3u;
-                        }
-
-                        // In fill-write cycles with suspended source reads, treat raw-data selections as row-fill.
-                        if (!decoded && maskSpec == 0u)
-                            maskSpec = 1u;
-
-                        uint32_t writeVal = lanes[field];
-                        if (maskSpec == 0u)
-                        {
-                            if (handledFormat)
-                            {
-                                writeVal = decompressed[field];
-                                if (canAdd && (mode == 1u || mode == 2u))
-                                {
-                                    writeVal = writeVal + vif1_regs.row[field];
-                                    if (mode == 2u)
-                                        vif1_regs.row[field] = writeVal;
-                                }
-                            }
-                        }
-                        else if (maskSpec == 1u)
-                        {
-                            writeVal = vif1_regs.row[field];
-                        }
-                        else if (maskSpec == 2u)
-                        {
-                            writeVal = vif1_regs.col[colIdx];
-                        }
-                        else
-                        {
-                            continue; // write-protect
-                        }
-
-                        lanes[field] = writeVal;
-                    }
-
-                    std::memcpy(m_vu1Data + destOff, lanes, sizeof(lanes));
-                }
-            }
+                vuAddr += vif1_regs.tops & 0x3FFu;
+            if (m_vu1Data)
+                vifUnpack(vif1_regs, m_vu1Data, PS2_VU1_DATA_SIZE / 16u - 1u, vuAddr,
+                          opcode, (imm & 0x4000u) != 0u, num, data + pos);
             pos += totalBytes;
-
-            if (pos > sizeBytes)
-                break;
             continue;
         }
         else
         {
+            ps2Dropped("vif1 opcode", opcode);
             continue;
         }
     }

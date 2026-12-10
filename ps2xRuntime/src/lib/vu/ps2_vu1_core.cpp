@@ -1,3 +1,4 @@
+#include "runtime/ps2_dropped.h"
 #include "runtime/ps2_vu1.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/gs/gs_frontend.h"
@@ -1637,7 +1638,10 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     {
         commitReadyPipelines();
         if (m_state.pc + 8u > codeSize)
+        {
+            ps2Dropped("VU ran past the end of code, pc", m_state.pc);
             break;
+        }
 
         const DecodedInstructionPair decoded = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);
         if (decoded.upperUsage.reserved || decoded.lowerUsage.reserved)
@@ -1832,6 +1836,8 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         m_pendingHaltD = false;
         m_pendingHaltT = false;
     }
+    else if (m_cycle >= budgetEnd)
+        ps2Dropped("VU program cut off at cycle budget, pc", m_state.pc);
     m_state.cycles = m_cycle;
     if (useVuRounding && previousRoundingMode != -1)
         std::fesetround(previousRoundingMode);

@@ -144,9 +144,8 @@ namespace ps2_stubs
             runtime->gs().writeRegister(static_cast<uint8_t>(clear.testb.reg & 0xFFu), clear.testb.value);
         }
 
-        void refreshPacketBuilderPendingCount(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr);
+        void addPacketBuilderPendingCount(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr);
         void writePacketBuilderCurrent(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr, uint32_t currentAddr);
-        void advancePacketBuilderCurrent(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr, uint32_t currentAddr);
 
         void initPacketBuilderState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -181,6 +180,7 @@ namespace ps2_stubs
             }
 
             writePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr);
+            addPacketBuilderPendingCount(rdram, runtime, stateAddr);
             writeGuestBytes(rdram,
                             runtime,
                             stateAddr + 8u,
@@ -250,7 +250,10 @@ namespace ps2_stubs
                             sizeof(temp));
         }
 
-        void refreshPacketBuilderPendingCount(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr)
+        // libpkt: only Terminate (also run by Cnt/Call/Ref/End) adds the length to the open DMA tag.
+        // The other functions just move pCurrent. Games mix these stubs with recompiled libpkt code,
+        // so counting anywhere else counts the same data twice.
+        void addPacketBuilderPendingCount(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr)
         {
             uint32_t currentAddr = 0u;
             uint32_t pendingCountAddr = 0u;
@@ -275,23 +278,18 @@ namespace ps2_stubs
                 deltaQwords = (deltaBytes >> 4u) - 1u;
             }
 
-            countWord = (countWord & 0xFFFF0000u) | (deltaQwords & 0xFFFFu);
+            countWord += deltaQwords;
             writeGuestU32(rdram, runtime, pendingCountAddr, countWord);
         }
 
         void writePacketBuilderCurrent(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr, uint32_t currentAddr)
         {
             writeGuestU32(rdram, runtime, stateAddr, currentAddr);
-            refreshPacketBuilderPendingCount(rdram, runtime, stateAddr);
         }
 
         // libpkt's sceGifPkAdd*/Open/Close/Reserve only move pCurrent; the open DMA tag's QWC is added by
         // sceGifPkTerminate (also run by Cnt/Ref/End). Games can mix these HLE stubs with recompiled
         // Terminate code, so refreshing the QWC here would make that guest Terminate count it twice.
-        void advancePacketBuilderCurrent(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr, uint32_t currentAddr)
-        {
-            writeGuestU32(rdram, runtime, stateAddr, currentAddr);
-        }
 
         uint32_t advanceGifPacketWords(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr, uint32_t wordCount)
         {
@@ -301,7 +299,7 @@ namespace ps2_stubs
                 return 0u;
             }
 
-            advancePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + wordCount * 4u);
+            writePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + wordCount * 4u);
             return currentAddr;
         }
 
@@ -354,8 +352,7 @@ namespace ps2_stubs
                               R5900Context *ctx,
                               PS2Runtime *runtime,
                               uint32_t stateAddr,
-                              uint32_t openAddrOffset,
-                              bool refreshDmaTag)
+                              uint32_t openAddrOffset)
         {
             uint32_t currentAddr = 0u;
             if (!tryReadWordFromGuest(rdram, runtime, stateAddr, currentAddr))
@@ -364,14 +361,11 @@ namespace ps2_stubs
             }
 
             writeGuestVec128(rdram, runtime, currentAddr, GPR_VEC(ctx, 5));
-            if (refreshDmaTag)
-                writePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + 16u);
-            else
-                advancePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + 16u);
+            writePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + 16u);
             writeGuestU32(rdram, runtime, stateAddr + openAddrOffset, currentAddr);
         }
 
-        void closePacketGifTag(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr, uint32_t openAddrOffset, bool refreshDmaTag)
+        void closePacketGifTag(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr, uint32_t openAddrOffset)
         {
             uint32_t openAddr = 0u;
             uint32_t currentAddr = 0u;
@@ -413,10 +407,7 @@ namespace ps2_stubs
                 writeGuestU32(rdram, runtime, currentAddr, 0u);
                 currentAddr += 4u;
             }
-            if (refreshDmaTag)
-                writePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr);
-            else
-                advancePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr);
+            writePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr);
         }
     }
 
@@ -433,7 +424,7 @@ namespace ps2_stubs
         const uint64_t regValue = static_cast<uint64_t>(getRegU32(ctx, 5));
         writeGuestU64(rdram, runtime, currentAddr, dataValue);
         writeGuestU64(rdram, runtime, currentAddr + 8u, regValue);
-        advancePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + 16u);
+        writePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + 16u);
     }
 
     void sceGifPkAddGsData(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -446,13 +437,13 @@ namespace ps2_stubs
         }
 
         writeGuestU64(rdram, runtime, currentAddr, GPR_U64(ctx, 5));
-        advancePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + 8u);
+        writePacketBuilderCurrent(rdram, runtime, stateAddr, currentAddr + 8u);
     }
 
     void sceGifPkCloseGifTag(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         (void)ctx;
-        closePacketGifTag(rdram, runtime, getRegU32(ctx, 4), 12u, false);
+        closePacketGifTag(rdram, runtime, getRegU32(ctx, 4), 12u);
     }
 
     void sceGifPkCnt(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -500,7 +491,7 @@ namespace ps2_stubs
 
     void sceGifPkOpenGifTag(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        openPacketGifTag(rdram, ctx, runtime, getRegU32(ctx, 4), 12u, false);
+        openPacketGifTag(rdram, ctx, runtime, getRegU32(ctx, 4), 12u);
     }
 
     void sceGifPkRef(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -585,7 +576,7 @@ namespace ps2_stubs
                 writeGuestU64(rdram, runtime, addr + 8u, static_cast<uint64_t>(GS_REG_TRXDIR));
                 addr += 16u;
                 writePacketBuilderCurrent(rdram, runtime, stateAddr, addr);
-                closePacketGifTag(rdram, runtime, stateAddr, 12u, true);
+                closePacketGifTag(rdram, runtime, stateAddr, 12u);
             }
         }
 
@@ -1481,7 +1472,7 @@ namespace ps2_stubs
     void sceVif1PkCloseGifTag(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         (void)ctx;
-        closePacketGifTag(rdram, runtime, getRegU32(ctx, 4), 20u, true);
+        closePacketGifTag(rdram, runtime, getRegU32(ctx, 4), 20u);
     }
 
     void sceVif1PkCnt(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -1543,7 +1534,7 @@ namespace ps2_stubs
 
     void sceVif1PkOpenGifTag(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        openPacketGifTag(rdram, ctx, runtime, getRegU32(ctx, 4), 20u, true);
+        openPacketGifTag(rdram, ctx, runtime, getRegU32(ctx, 4), 20u);
     }
 
     void sceVif1PkReset(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

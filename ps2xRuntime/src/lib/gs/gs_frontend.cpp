@@ -1,3 +1,4 @@
+#include "runtime/ps2_dropped.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "ps2_log.h"
@@ -23,6 +24,8 @@ namespace
         prim.fge = ((value >> 5) & 1u) != 0u;
         prim.abe = ((value >> 6) & 1u) != 0u;
         prim.aa1 = ((value >> 7) & 1u) != 0u;
+        if (prim.aa1)
+            ps2Dropped("GS AA1 ignored by rasterizer, prim", value & 7u);
         prim.fst = ((value >> 8) & 1u) != 0u;
         prim.ctxt = ((value >> 9) & 1u) != 0u;
         prim.fix = ((value >> 10) & 1u) != 0u;
@@ -1417,15 +1420,21 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
             m_backend->TextureFlush();
         break;
     case GS_REG_SCANMSK:
+        if (value & 3u)
+            ps2Dropped("GS SCANMSK ignored by rasterizer", value & 3u);
         m_scanmsk = value;
         break;
     case GS_REG_DIMX:
         m_dimx = value;
         break;
     case GS_REG_DTHE:
+        if (value & 1u)
+            ps2Dropped("GS dithering ignored by rasterizer", value & 1u);
         m_dthe = value;
         break;
     case GS_REG_COLCLAMP:
+        if (!(value & 1u))
+            ps2Dropped("GS COLCLAMP=0 (wrap) ignored by rasterizer", value & 1u);
         m_colclamp = value;
         break;
     case GS_REG_MIPTBP1_1:
@@ -1518,7 +1527,10 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         if (m_privRegs)
             m_privRegs->bgcolor = value;
         break;
+    case 0x0F: // NOP
+        break;
     default:
+        ps2Dropped("GS register", regAddr);
         break;
     }
 
@@ -1698,6 +1710,8 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
     const uint64_t tex1 = batch.state.context.tex1;
     const uint8_t mmag = static_cast<uint8_t>((tex1 >> 5u) & 0x1u);
     const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
+    if (((tex1 >> 2u) & 0x7u) != 0u && mmin >= 2u)
+        ps2Dropped("GS mipmaps ignored by rasterizer, MXL", (tex1 >> 2u) & 0x7u);
     batch.state.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
     return batch;
 }

@@ -773,6 +773,17 @@ bool PS2Runtime::syncCoreSubsystems()
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
                                          (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
                                          (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+    m_memory.setVu0MscalCallback([this](uint32_t startPC, bool resume, uint32_t itop)
+                                 {
+                                     // VU0 registers are shared with COP2 macro mode, so run on the EE context.
+                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+                                     if (!cpuContext)
+                                     {
+                                         cpuContext = &m_cpuContext;
+                                     }
+                                     cpuContext->vu0_itop = itop;
+                                     executeVU0Microprogram(m_memory.getRDRAM(), cpuContext,
+                                                            resume ? m_vu0.state().pc : startPC); });
     m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
                                  {
                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
