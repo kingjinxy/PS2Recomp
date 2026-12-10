@@ -51,7 +51,7 @@ static constexpr int HOST_WINDOW_WIDTH = 960;
 static constexpr int HOST_WINDOW_HEIGHT = 544;
 #else
 static constexpr int HOST_WINDOW_WIDTH = FB_WIDTH;
-static constexpr int HOST_WINDOW_HEIGHT = DEFAULT_DISPLAY_HEIGHT;
+static constexpr int HOST_WINDOW_HEIGHT = FB_WIDTH * 3 / 4; // 4:3, as a TV shows the picture
 #endif
 struct ElfHeader
 {
@@ -2546,12 +2546,13 @@ void PS2Runtime::run()
         BeginDrawing();
         ClearBackground(BLACK);
         const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
-        const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
+        // The display registers can describe more lines than the NTSC picture has (512 for SH2's 448).
+        const float srcHeight = static_cast<float>(std::clamp<uint32_t>(presentHeight, 1u, DEFAULT_DISPLAY_HEIGHT));
         const float screenWidth = static_cast<float>(GetScreenWidth());
         const float screenHeight = static_cast<float>(GetScreenHeight());
-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
-        const float dstWidth = srcWidth * scale;
-        const float dstHeight = srcHeight * scale;
+        // Whatever the framebuffer size, the picture fills a 4:3 screen.
+        const float dstWidth = std::min(screenWidth, screenHeight * 4.0f / 3.0f);
+        const float dstHeight = dstWidth * 3.0f / 4.0f;
         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
         const Rectangle dstRect{
             (screenWidth - dstWidth) * 0.5f,

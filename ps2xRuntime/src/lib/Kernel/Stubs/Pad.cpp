@@ -51,6 +51,8 @@ namespace ps2_stubs
             uint8_t ry = kPadAnalogCenter;
             uint8_t lx = kPadAnalogCenter;
             uint8_t ly = kPadAnalogCenter;
+            uint8_t l2 = 0xFF; // pressure while pressed; hosts without analog triggers report full
+            uint8_t r2 = 0xFF;
         };
 
         struct PadPortState
@@ -280,9 +282,9 @@ namespace ps2_stubs
             data[14] = pressureValue(state, portState, kPadBtnCross);
             data[15] = pressureValue(state, portState, kPadBtnSquare);
             data[16] = pressureValue(state, portState, kPadBtnL1);
-            data[17] = pressureValue(state, portState, kPadBtnL2);
-            data[18] = pressureValue(state, portState, kPadBtnR1);
-            data[19] = pressureValue(state, portState, kPadBtnR2);
+            data[17] = pressureValue(state, portState, kPadBtnR1);
+            data[18] = std::min(pressureValue(state, portState, kPadBtnL2), state.l2);
+            data[19] = std::min(pressureValue(state, portState, kPadBtnR2), state.r2);
         }
 
         bool readPadPortData(int port, int slot, PS2Runtime *runtime, uint8_t *outData, uint32_t dataAddr)
@@ -325,6 +327,8 @@ namespace ps2_stubs
                     state.ry = backendData[5];
                     state.lx = backendData[6];
                     state.ly = backendData[7];
+                    state.l2 = backendData[18];
+                    state.r2 = backendData[19];
                     usedBackend = true;
                 }
                 else

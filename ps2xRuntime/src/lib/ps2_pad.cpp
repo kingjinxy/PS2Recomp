@@ -1,6 +1,9 @@
 #include "runtime/ps2_pad.h"
 #include "ps2_host_backend.h"
 #include <cstring>
+#if defined(PS2X_HAVE_SDL2)
+#include <SDL.h>
+#endif
 
 namespace
 {
@@ -23,6 +26,76 @@ namespace
     constexpr uint16_t PAD_L1 = 0x0400u;
     constexpr uint16_t PAD_R2 = 0x0200u;
     constexpr uint16_t PAD_L2 = 0x0100u;
+
+#if defined(PS2X_HAVE_SDL2)
+    // First connected game controller, reopened after a disconnect.
+    SDL_GameController *sdlController()
+    {
+        static const bool ready = []
+        {
+            SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+            SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"); // the window is not SDL's
+            return SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0;
+        }();
+        if (!ready)
+            return nullptr;
+
+        static SDL_GameController *controller = nullptr;
+        SDL_GameControllerUpdate();
+        if (controller && !SDL_GameControllerGetAttached(controller))
+        {
+            SDL_GameControllerClose(controller);
+            controller = nullptr;
+        }
+        for (int i = 0; !controller && i < SDL_NumJoysticks(); ++i)
+            if (SDL_IsGameController(i))
+                controller = SDL_GameControllerOpen(i);
+        return controller;
+    }
+
+    void readSdlState(SDL_GameController *controller, uint8_t *data)
+    {
+        static constexpr struct
+        {
+            SDL_GameControllerButton sdl;
+            uint16_t pad;
+        } kButtons[] = {
+            {SDL_CONTROLLER_BUTTON_DPAD_UP, PAD_UP}, {SDL_CONTROLLER_BUTTON_DPAD_DOWN, PAD_DOWN},
+            {SDL_CONTROLLER_BUTTON_DPAD_LEFT, PAD_LEFT}, {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, PAD_RIGHT},
+            {SDL_CONTROLLER_BUTTON_A, PAD_CROSS}, {SDL_CONTROLLER_BUTTON_B, PAD_CIRCLE},
+            {SDL_CONTROLLER_BUTTON_X, PAD_SQUARE}, {SDL_CONTROLLER_BUTTON_Y, PAD_TRIANGLE},
+            {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PAD_L1}, {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_R1},
+            {SDL_CONTROLLER_BUTTON_START, PAD_START}, {SDL_CONTROLLER_BUTTON_BACK, PAD_SELECT},
+            {SDL_CONTROLLER_BUTTON_LEFTSTICK, PAD_L3}, {SDL_CONTROLLER_BUTTON_RIGHTSTICK, PAD_R3}};
+
+        uint16_t btns = 0xFFFFu;
+        for (const auto &button : kButtons)
+            if (SDL_GameControllerGetButton(controller, button.sdl))
+                btns &= ~button.pad;
+
+        // L2/R2 are analog: digital bit past a small dead zone, travel reported as pressure.
+        const auto trigger = [&](SDL_GameControllerAxis axis, uint16_t mask, uint8_t &pressure)
+        {
+            const int value = SDL_GameControllerGetAxis(controller, axis); // 0..32767
+            if (value > 2000)
+            {
+                btns &= ~mask;
+                pressure = static_cast<uint8_t>(value * 255 / 32767);
+            }
+        };
+        trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, PAD_L2, data[18]);
+        trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, PAD_R2, data[19]);
+
+        const auto stick = [&](SDL_GameControllerAxis axis)
+        { return static_cast<uint8_t>((SDL_GameControllerGetAxis(controller, axis) + 32768) >> 8); };
+        data[4] = stick(SDL_CONTROLLER_AXIS_RIGHTX);
+        data[5] = stick(SDL_CONTROLLER_AXIS_RIGHTY);
+        data[6] = stick(SDL_CONTROLLER_AXIS_LEFTX);
+        data[7] = stick(SDL_CONTROLLER_AXIS_LEFTY);
+        data[2] = static_cast<uint8_t>(btns & 0xFF);
+        data[3] = static_cast<uint8_t>(btns >> 8);
+    }
+#endif
 }
 
 bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
@@ -36,6 +109,16 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
     data[2] = 0xFF;
     data[3] = 0xFF;
     data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
+
+    data[18] = data[19] = 0xFF; // trigger pressure for hosts that only know pressed/released
+
+#if defined(PS2X_HAVE_SDL2)
+    if (SDL_GameController *controller = sdlController())
+    {
+        readSdlState(controller, data);
+        return true;
+    }
+#endif
 
     uint16_t btns = 0xFFFFu;
     constexpr int kGamepad = 0;
