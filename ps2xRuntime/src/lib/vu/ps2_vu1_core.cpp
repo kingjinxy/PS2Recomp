@@ -26,12 +26,29 @@ namespace
 namespace
 {
     // PS2X_VUCAP=<file>: append the inputs of every 97th VU1 run (at most 3000), for tools/vu_replay.cpp.
+    // With PS2X_VUCAP_FRAME=<address>:<value> as well, every run made while the guest word at <address> (a game's frame
+    // counter) holds <value> is saved instead: one whole frame.
     // Record: VU1State, 16 KB code, 16 KB data.
-    void captureVu1Run(const VU1State &state, const uint8_t *code, uint32_t codeSize, const uint8_t *data, uint32_t dataSize)
+    void captureVu1Run(const VU1State &state, const uint8_t *code, uint32_t codeSize, const uint8_t *data, uint32_t dataSize,
+                       const uint8_t *rdram)
     {
         static const char *const path = std::getenv("PS2X_VUCAP");
         static uint32_t runs = 0, kept = 0;
-        if (!path || codeSize != 0x4000u || dataSize != 0x4000u || runs++ % 97u != 0u || kept >= 3000u)
+        static const char *const frame = std::getenv("PS2X_VUCAP_FRAME");
+        if (!path || codeSize != 0x4000u || dataSize != 0x4000u)
+            return;
+        if (frame)
+        {
+            char *colon = nullptr;
+            const unsigned long address = std::strtoul(frame, &colon, 0);
+            uint32_t now = 0;
+            if (!rdram || *colon != ':' || address > PS2_RAM_SIZE - 4u)
+                return;
+            std::memcpy(&now, rdram + address, 4);
+            if (now != std::strtoul(colon + 1, nullptr, 0))
+                return;
+        }
+        else if (runs++ % 97u != 0u || kept >= 3000u)
             return;
         if (std::FILE *f = std::fopen(path, kept++ ? "ab" : "wb"))
         {
@@ -1557,7 +1574,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     m_activeGs = &gs;
     m_activeMemory = memory;
     if (m_unit == Unit::VU1)
-        captureVu1Run(m_state, vuCode, codeSize, vuData, dataSize);
+        captureVu1Run(m_state, vuCode, codeSize, vuData, dataSize, memory ? memory->getRDRAM() : nullptr);
 
     const int previousRoundingMode = std::fegetround();
     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
