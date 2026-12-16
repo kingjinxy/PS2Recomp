@@ -2409,6 +2409,13 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
 
 namespace
 {
+    // A Z past the depth format's range saturates; truncated, the nearest surfaces would test as the farthest.
+    inline int clampDepth(uint32_t psm, int z)
+    {
+        const uint32_t max = psm == GS_PSM_Z16 || psm == GS_PSM_Z16S ? 0xFFFFu : psm == GS_PSM_Z24 ? 0x00FFFFFFu : 0xFFFFFFFFu;
+        return static_cast<int>(std::min(static_cast<uint32_t>(z), max));
+    }
+
     inline uint32_t readTarget(uint32_t psm, const uint8_t *pixel)
     {
         switch (psm)
@@ -2582,6 +2589,7 @@ __attribute__((always_inline)) inline bool GSCpuBackend::WritePixelFor(const Pix
         return false;
     }
 
+    z = clampDepth(zpsm, z);
     bool zpass = false;
     uint32_t storedZ = 0u;
     uint8_t *depthPixel = nullptr;
@@ -2869,7 +2877,7 @@ uint32_t GSCpuBackend::WriteSpanFor(const PixelPipeline &pipe, int y, SpanPixels
         const bool writeDepth = (mask[i] & 4u) != 0u;
         const bool writesFramebuffer = writeRgb || writeAlpha;
         const int x = span.x[i];
-        const int z = span.z[i];
+        const int z = clampDepth(zpsm, span.z[i]);
         uint8_t r = span.r[i], g = span.g[i], b = span.b[i], a = span.a[i];
         const bool preserveDestinationAlpha = writeRgb && !writeAlpha && fpsm == GS_PSM_CT32;
         const bool frmw = pipe.destinationAlphaTestNeedsRead ||

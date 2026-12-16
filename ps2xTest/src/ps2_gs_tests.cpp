@@ -3969,6 +3969,43 @@ void register_ps2_gs_tests()
             t.IsTrue(serial == render(4u, true), "a GS thread must leave VRAM and the texture buffer as serially");
         });
 
+        tc.Run("GS depth values above a 16-bit Z buffer's range clamp to its maximum", [](TestCase &t)
+        {
+            for (uint32_t threads : {1u, 4u})
+            {
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                GSCpuBackend gs;
+                gs.SetRasterThreads(threads);
+                gs.Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                auto triangle = [&gs](double z, uint8_t r)
+                {
+                    GSPrimitiveBatch batch{};
+                    batch.state.prim.type = GS_PRIM_TRIANGLE;
+                    batch.state.context.frame.fbw = 10u;
+                    batch.state.context.frame.psm = GS_PSM_CT32;
+                    batch.state.context.zbuf.zbp = 200u;
+                    batch.state.context.zbuf.psm = GS_PSM_Z16S;
+                    batch.state.context.scissor = {0u, 639u, 0u, 447u};
+                    batch.state.context.test = (1ull << 16u) | (2ull << 17u); // depth test: >=
+                    batch.vertexCount = 3u;
+                    batch.vertices[1].x = 440.0f;
+                    batch.vertices[2].y = 440.0f;
+                    for (GSVertex &vertex : batch.vertices)
+                    {
+                        vertex.z = z;
+                        vertex.r = r;
+                        vertex.a = 0x80u;
+                    }
+                    gs.Submit(batch);
+                };
+                triangle(66861.0, 0xFFu); // nearest, and just past 16 bits: truncated it would be 1325
+                triangle(38925.0, 0x10u); // behind it
+                gs.Flush();
+                t.Equals(gs.ReadVram(GS_PSM_CT32, 0u, 10u, 40u, 40u) & 0xFFu, 0xFFu, "the nearer triangle must stay in front");
+                t.Equals(gs.ReadVram(GS_PSM_Z16S, 200u * 32u, 10u, 40u, 40u), 0xFFFFu, "the stored depth must be the format's maximum");
+            }
+        });
+
         tc.Run("GS thread presentation shows the frame finished at the latest vblank it reached", [](TestCase &t)
         {
             std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
