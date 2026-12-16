@@ -71,7 +71,7 @@ namespace ps2x::iop::detail
         if (phys + 1u < RamSize)
         {
             uint16_t value;
-            std::memcpy(&value, m_ram.data() + phys, sizeof(value));
+            value = loadLE<decltype(value)>(m_ram.data() + phys);
             return value;
         }
         if ((phys & 1u) == 0u && IopSpu2::contains(phys))
@@ -85,13 +85,13 @@ namespace ps2x::iop::detail
         if ((phys & 3u) == 0u && phys + 3u < RamSize)
         {
             uint32_t value;
-            std::memcpy(&value, m_ram.data() + phys, sizeof(value));
+            value = loadLE<decltype(value)>(m_ram.data() + phys);
             return value;
         }
         if ((phys & 3u) == 0u && phys >= ScratchBase && phys + 3u < ScratchBase + ScratchSize)
         {
             uint32_t value;
-            std::memcpy(&value, m_scratch.data() + (phys - ScratchBase), sizeof(value));
+            value = loadLE<decltype(value)>(m_scratch.data() + (phys - ScratchBase));
             return value;
         }
         if ((phys & 3u) == 0u && IopSpu2::contains(phys))
@@ -143,7 +143,7 @@ namespace ps2x::iop::detail
         const uint32_t phys = physicalAddress(address);
         if (phys + 1u < RamSize)
         {
-            std::memcpy(m_ram.data() + phys, &value, sizeof(value));
+            storeLE(m_ram.data() + phys, value);
             markOwned(phys, sizeof(value));
             return;
         }
@@ -161,13 +161,13 @@ namespace ps2x::iop::detail
         const uint32_t phys = physicalAddress(address);
         if ((phys & 3u) == 0u && phys + 3u < RamSize)
         {
-            std::memcpy(m_ram.data() + phys, &value, sizeof(value));
+            storeLE(m_ram.data() + phys, value);
             markOwned(phys, sizeof(value));
             return;
         }
         if ((phys & 3u) == 0u && phys >= ScratchBase && phys + 3u < ScratchBase + ScratchSize)
         {
-            std::memcpy(m_scratch.data() + (phys - ScratchBase), &value, sizeof(value));
+            storeLE(m_scratch.data() + (phys - ScratchBase), value);
             return;
         }
         if ((phys & 3u) == 0u && IopSpu2::contains(phys))

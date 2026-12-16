@@ -79,7 +79,7 @@ static bool readStackU32(uint8_t *rdram, uint32_t sp, uint32_t offset, uint32_t 
     uint8_t *ptr = getMemPtr(rdram, sp + offset);
     if (!ptr)
         return false;
-    out = *reinterpret_cast<uint32_t *>(ptr);
+    out = Ps2LoadLE<uint32_t>(ptr);
     return true;
 }
 
@@ -364,7 +364,7 @@ static uint32_t createBootModeEntry(uint8_t *rdram, uint8_t id, uint16_t value, 
                       (static_cast<uint32_t>(id) << 16) |
                       (static_cast<uint32_t>(value) & 0xFFFFu);
 
-    uint32_t *dst = reinterpret_cast<uint32_t *>(getMemPtr(rdram, addr));
+    Ps2LePtr<uint32_t> dst(getMemPtr(rdram, addr));
     if (!dst)
         return 0;
 

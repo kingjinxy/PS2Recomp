@@ -1,4 +1,5 @@
 #include "runtime/ps2_audio.h"
+#include "ps2_endian.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_host_backend.h"
 #include <cstring>
@@ -160,7 +161,7 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
             if (vo < static_cast<int>(sendSize))
             {
                 uint32_t v = 0;
-                std::memcpy(&v, sendBuf + vo, sizeof(v));
+                v = Ps2LoadLE<uint32_t>(sendBuf + vo);
                 if (v < 24u)
                     voiceIndex = v;
             }
@@ -172,7 +173,7 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
             if (sendSize >= static_cast<uint32_t>(off + 4))
             {
                 uint32_t cand = 0;
-                std::memcpy(&cand, sendBuf + off, sizeof(cand));
+                cand = Ps2LoadLE<uint32_t>(sendBuf + off);
                 if (cand >= kMinPlausibleAddr && (cand <= PS2_RAM_MASK || (cand & ~PS2_RAM_MASK) == 0))
                     sampleAddr = cand;
             }
@@ -184,7 +185,7 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
         if (sendSize >= 12)
         {
             uint16_t pitchHalf = 0;
-            std::memcpy(&pitchHalf, sendBuf + 8, sizeof(pitchHalf));
+            pitchHalf = Ps2LoadLE<uint16_t>(sendBuf + 8);
             if (pitchHalf != 0)
                 pitch = 4096.0f / static_cast<float>(pitchHalf);
         }

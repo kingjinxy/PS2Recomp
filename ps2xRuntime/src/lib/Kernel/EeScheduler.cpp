@@ -1,4 +1,5 @@
 #include "runtime/ee_scheduler.h"
+#include "ps2_endian.h"
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -1329,7 +1330,7 @@ void EeScheduler::setVSyncFlag(uint32_t flagAddress, uint32_t tickAddress)
         if (m_rdram && physical <= PS2_RAM_SIZE - sizeof(uint64_t))
         {
             const uint64_t zero = 0u;
-            std::memcpy(m_rdram + physical, &zero, sizeof(zero));
+            Ps2StoreLE(m_rdram + physical, zero);
         }
     }
 }
@@ -1919,7 +1920,7 @@ void EeScheduler::processEvent(const EeEvent &event)
             const uint32_t physical = m_vsyncTickAddress & 0x1FFFFFFFu;
             if (m_rdram && physical <= PS2_RAM_SIZE - sizeof(uint64_t))
             {
-                std::memcpy(m_rdram + physical, &m_vsyncTick, sizeof(m_vsyncTick));
+                Ps2StoreLE(m_rdram + physical, m_vsyncTick);
             }
         }
         m_vsyncFlagAddress = 0u;
@@ -2027,7 +2028,7 @@ void EeScheduler::writeGuestU32(uint32_t address, uint32_t value)
     {
         return;
     }
-    std::memcpy(m_rdram + physical, &value, sizeof(value));
+    Ps2StoreLE(m_rdram + physical, value);
 }
 
 void EeScheduler::waitForEvent()

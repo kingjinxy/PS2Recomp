@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "MemoryCard.h"
 
 namespace ps2_stubs
@@ -829,7 +830,18 @@ namespace ps2_stubs
                         }
                         else if (uint8_t *dst = getMemPtr(rdram, tableAddr))
                         {
-                            std::memcpy(dst, entries.data(), entryCount * sizeof(SceMcTblGetDir));
+                            for (size_t i = 0; i < entryCount; ++i)
+                            {
+                                SceMcTblGetDir e = entries[i];
+                                for (SceMcStDateTime *t : {&e._Create, &e._Modify})
+                                    Ps2SwapWords<uint16_t>(t->Year);
+                                Ps2SwapWords<uint32_t>(e.FileSizeByte);
+                                Ps2SwapWords<uint16_t>(e.AttrFile);
+                                Ps2SwapWords<uint16_t>(e.Reserve1);
+                                Ps2SwapWords<uint32_t>(e.Reserve2);
+                                Ps2SwapWords<uint32_t>(e.PdaAplNo);
+                                std::memcpy(dst + i * sizeof(e), &e, sizeof(e));
+                            }
                             result = static_cast<int32_t>(entryCount);
                         }
                         else
@@ -887,21 +899,21 @@ namespace ps2_stubs
         {
             if (uint8_t *out = getMemPtr(rdram, typePtr))
             {
-                std::memcpy(out, &cardType, sizeof(cardType));
+                Ps2StoreLE(out, cardType);
             }
         }
         if (freePtr != 0u)
         {
             if (uint8_t *out = getMemPtr(rdram, freePtr))
             {
-                std::memcpy(out, &freeBlocks, sizeof(freeBlocks));
+                Ps2StoreLE(out, freeBlocks);
             }
         }
         if (formatPtr != 0u)
         {
             if (uint8_t *out = getMemPtr(rdram, formatPtr))
             {
-                std::memcpy(out, &format, sizeof(format));
+                Ps2StoreLE(out, format);
             }
         }
 
@@ -1219,14 +1231,14 @@ namespace ps2_stubs
         {
             if (uint8_t *out = getMemPtr(rdram, cmdPtr))
             {
-                std::memcpy(out, &cmd, sizeof(cmd));
+                Ps2StoreLE(out, cmd);
             }
         }
         if (resultPtr != 0u)
         {
             if (uint8_t *out = getMemPtr(rdram, resultPtr))
             {
-                std::memcpy(out, &result, sizeof(result));
+                Ps2StoreLE(out, result);
             }
         }
 

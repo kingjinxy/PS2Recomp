@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../iop_endian.h"
 #include "iop_sio2.h"
 #include "iop_spu2.h"
 
@@ -63,7 +64,7 @@ namespace ps2x::iop::detail
             if (phys + 1u < RamSize)
             {
                 uint16_t value;
-                std::memcpy(&value, m_ram.data() + phys, sizeof(value));
+                value = loadLE<decltype(value)>(m_ram.data() + phys);
                 return value;
             }
             return read16Slow(address);
@@ -74,7 +75,7 @@ namespace ps2x::iop::detail
             if ((phys & 3u) == 0u && phys + 3u < RamSize)
             {
                 uint32_t value;
-                std::memcpy(&value, m_ram.data() + phys, sizeof(value));
+                value = loadLE<decltype(value)>(m_ram.data() + phys);
                 return value;
             }
             return read32Slow(address);
@@ -95,7 +96,7 @@ namespace ps2x::iop::detail
             const uint32_t phys = address & PhysicalMask;
             if (phys + 1u < RamSize)
             {
-                std::memcpy(m_ram.data() + phys, &value, sizeof(value));
+                storeLE(m_ram.data() + phys, value);
                 m_owned[phys] = 1u;
                 m_owned[phys + 1u] = 1u;
                 return;
@@ -107,7 +108,7 @@ namespace ps2x::iop::detail
             const uint32_t phys = address & PhysicalMask;
             if ((phys & 3u) == 0u && phys + 3u < RamSize)
             {
-                std::memcpy(m_ram.data() + phys, &value, sizeof(value));
+                storeLE(m_ram.data() + phys, value);
                 std::memset(m_owned.data() + phys, 1, sizeof(value));
                 return;
             }

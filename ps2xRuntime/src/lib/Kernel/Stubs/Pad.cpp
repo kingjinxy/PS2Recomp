@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "Pad.h"
 
 namespace ps2_stubs
@@ -855,8 +856,8 @@ namespace ps2_stubs
 
         int32_t port = 0;
         int32_t slot = 0;
-        std::memcpy(&port, param + 4, sizeof(port));
-        std::memcpy(&slot, param + 8, sizeof(slot));
+        port = Ps2LoadLE<int32_t>(param + 4);
+        slot = Ps2LoadLE<int32_t>(param + 8);
 
         std::lock_guard<std::mutex> lock(g_padStateMutex);
         PadPortState *portState = lookupPadPortStateLocked(port, slot);

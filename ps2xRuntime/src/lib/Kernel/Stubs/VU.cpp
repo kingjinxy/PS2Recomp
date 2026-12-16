@@ -1,4 +1,6 @@
 #include "Common.h"
+#include <bit>
+#include "ps2_endian.h"
 #include "VU.h"
 
 namespace ps2_stubs
@@ -13,7 +15,7 @@ namespace ps2_stubs
             {
                 return false;
             }
-            std::memcpy(out, ptr, sizeof(out));
+            Ps2LoadArr<float>(out, ptr, sizeof(out) / 4);
             return true;
         }
 
@@ -24,7 +26,7 @@ namespace ps2_stubs
             {
                 return false;
             }
-            std::memcpy(ptr, in, sizeof(in));
+            Ps2StoreArr<float>(ptr, in, sizeof(in) / 4);
             return true;
         }
 
@@ -35,7 +37,7 @@ namespace ps2_stubs
             {
                 return false;
             }
-            std::memcpy(out, ptr, sizeof(out));
+            Ps2LoadArr<int32_t>(out, ptr, sizeof(out) / 4);
             return true;
         }
 
@@ -46,7 +48,7 @@ namespace ps2_stubs
             {
                 return false;
             }
-            std::memcpy(ptr, in, sizeof(in));
+            Ps2StoreArr<int32_t>(ptr, in, sizeof(in) / 4);
             return true;
         }
 
@@ -57,7 +59,7 @@ namespace ps2_stubs
             {
                 return false;
             }
-            std::memcpy(out, ptr, sizeof(out));
+            Ps2LoadArr<float>(out, ptr, sizeof(out) / 4);
             return true;
         }
 
@@ -68,7 +70,7 @@ namespace ps2_stubs
             {
                 return false;
             }
-            std::memcpy(ptr, in, sizeof(in));
+            Ps2StoreArr<float>(ptr, in, sizeof(in) / 4);
             return true;
         }
 
@@ -573,7 +575,7 @@ namespace ps2_stubs
             ctx->f[0] = dot;
         }
         uint32_t raw = 0u;
-        std::memcpy(&raw, &dot, sizeof(raw));
+        raw = std::bit_cast<uint32_t>(dot);
         setReturnU32(ctx, raw);
     }
 
@@ -1079,7 +1081,7 @@ namespace ps2_stubs
         float p8 = 0.0f;
         if (const uint8_t *sp = getConstMemPtr(rdram, getRegU32(ctx, 29)))
         {
-            std::memcpy(&p8, sp, sizeof(p8));
+            p8 = Ps2LoadLE<float>(sp);
         }
 
         const float denom = p8 - p7;

@@ -156,9 +156,9 @@ namespace ps2_syscalls
     {
         struct EeEventFlagParam
         {
-            uint32_t attr;
-            uint32_t option;
-            uint32_t bits;
+            Ps2LE<uint32_t> attr;
+            Ps2LE<uint32_t> option;
+            Ps2LE<uint32_t> bits;
         };
         const uint32_t address = getRegU32(ctx, 4);
         const auto *param = address == 0u ? nullptr : getEeGuestStruct<EeEventFlagParam>(rdram, address);
@@ -280,7 +280,7 @@ namespace ps2_syscalls
         const int result = ee.pollEventFlag(id, bits, mode, observed);
         if (result == KE_OK && output)
         {
-            *output = observed;
+            Ps2StoreLE(output, observed);
         }
         setReturnS32(ctx, result);
     }
@@ -294,13 +294,13 @@ namespace ps2_syscalls
     {
         struct EeEventFlagStatus
         {
-            uint32_t attr;
-            uint32_t option;
-            uint32_t initBits;
-            uint32_t currentBits;
-            int32_t waitThreads;
-            int32_t reserved1;
-            int32_t reserved2;
+            Ps2LE<uint32_t> attr;
+            Ps2LE<uint32_t> option;
+            Ps2LE<uint32_t> initBits;
+            Ps2LE<uint32_t> currentBits;
+            Ps2LE<int32_t> waitThreads;
+            Ps2LE<int32_t> reserved1;
+            Ps2LE<int32_t> reserved2;
         };
 
         EeScheduler &ee = scheduler(rdram, ctx, runtime);

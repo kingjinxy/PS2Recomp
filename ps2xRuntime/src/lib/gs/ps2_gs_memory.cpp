@@ -1,4 +1,5 @@
 #include <array>
+#include "ps2_endian.h"
 
 #include "runtime/gs/ps2_gs_memory.h"
 
@@ -309,7 +310,7 @@ namespace GSMem
                     for (int i = 0; i < 4; ++i)
                     {
                         typename Traits::PackedT v;
-                        std::memcpy(&v, pageBytes + (bytes[i] % TexturePageCache::kPageSize), sizeof(v));
+                        v = Ps2LoadLE<std::remove_cvref_t<decltype(v)>>(pageBytes + (bytes[i] % TexturePageCache::kPageSize));
                         switch (psm)
                         {
                         case C24:

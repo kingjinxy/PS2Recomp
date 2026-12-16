@@ -1,5 +1,6 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_memory.h"
+#include "ps2_endian.h"
 #include "runtime/ps2_dropped.h"
 #include <cstring>
 
@@ -40,7 +41,7 @@ namespace
         while (offset + 16u <= sizeBytes)
         {
             uint64_t tagLo = 0u;
-            std::memcpy(&tagLo, data + offset, sizeof(tagLo));
+            tagLo = Ps2LoadLE<uint64_t>(data + offset);
             offset += 16u;
 
             const uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFFu);
@@ -171,7 +172,7 @@ namespace
             if (components == 1)
             {
                 uint32_t scalar = 0;
-                std::memcpy(&scalar, srcVec, sizeof(scalar));
+                scalar = Ps2LoadLE<uint32_t>(srcVec);
                 decompressed[0] = scalar;
                 decompressed[1] = scalar;
                 decompressed[2] = scalar;
@@ -183,7 +184,7 @@ namespace
                 for (uint32_t c = 0; c < limit; ++c)
                 {
                     uint32_t scalar = 0;
-                    std::memcpy(&scalar, srcVec + c * 4u, sizeof(scalar));
+                    scalar = Ps2LoadLE<uint32_t>(srcVec + c * 4u);
                     decompressed[c] = scalar;
                 }
             }
@@ -193,7 +194,7 @@ namespace
             if (components == 1)
             {
                 uint16_t raw = 0;
-                std::memcpy(&raw, srcVec, sizeof(raw));
+                raw = Ps2LoadLE<uint16_t>(srcVec);
                 const uint32_t scalar = extend16(raw);
                 decompressed[0] = scalar;
                 decompressed[1] = scalar;
@@ -206,7 +207,7 @@ namespace
                 for (uint32_t c = 0; c < limit; ++c)
                 {
                     uint16_t raw = 0;
-                    std::memcpy(&raw, srcVec + c * 2u, sizeof(raw));
+                    raw = Ps2LoadLE<uint16_t>(srcVec + c * 2u);
                     decompressed[c] = extend16(raw);
                 }
             }
@@ -234,7 +235,7 @@ namespace
         {
             // V4-5: packed color-like format in a single 16-bit value.
             uint16_t packed = 0;
-            std::memcpy(&packed, srcVec, sizeof(packed));
+            packed = Ps2LoadLE<uint16_t>(srcVec);
             decompressed[0] = (packed & 0x1Fu) << 3;
             decompressed[1] = ((packed >> 5) & 0x1Fu) << 3;
             decompressed[2] = ((packed >> 10) & 0x1Fu) << 3;
@@ -341,7 +342,7 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
         // A command cut off by the end of this transfer is finished by the next one.
         auto stash = [&] { m_vif0Pending.assign(data + cmdPos, data + sizeBytes); };
         uint32_t cmd = 0u;
-        std::memcpy(&cmd, data + pos, sizeof(cmd));
+        cmd = Ps2LoadLE<uint32_t>(data + pos);
         pos += 4u;
 
         const uint8_t opcode = static_cast<uint8_t>((cmd >> 24) & 0x7Fu);
@@ -390,7 +391,7 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
                 stash();
                 break;
             }
-            std::memcpy(&vif0_regs.mask, data + pos, sizeof(vif0_regs.mask));
+            vif0_regs.mask = Ps2LoadLE<std::remove_cvref_t<decltype(vif0_regs.mask)>>(data + pos);
             pos += 4u;
             continue;
         }
@@ -510,7 +511,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                     static_cast<uint64_t>(chunkQw & 0x7FFFu) |
                     ((m_vif1PendingPath2ImageQwc == chunkQw) ? (1ull << 15) : 0ull) |
                     (static_cast<uint64_t>(kGifFmtImage) << 58);
-                std::memcpy(imagePacket.data(), &imageTag, sizeof(imageTag));
+                Ps2StoreLE(imagePacket.data(), imageTag);
                 std::memcpy(imagePacket.data() + 16u, src, static_cast<size_t>(chunkQw) * 16u);
                 submitGifPacket(GifPathId::Path2, imagePacket.data(), static_cast<uint32_t>(imagePacket.size()), true, m_vif1PendingPath2DirectHl);
                 src += chunkQw * 16u;
@@ -662,7 +663,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 break;
             }
             uint32_t maskValue = 0;
-            std::memcpy(&maskValue, data + pos, sizeof(maskValue));
+            maskValue = Ps2LoadLE<uint32_t>(data + pos);
             vif1_regs.mask = maskValue;
             pos += 4;
             continue;

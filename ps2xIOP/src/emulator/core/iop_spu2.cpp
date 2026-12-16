@@ -1,4 +1,5 @@
 #include "iop_spu2.h"
+#include "../iop_endian.h"
 
 #include <algorithm>
 #include <cstring>
@@ -534,9 +535,9 @@ namespace ps2x::iop::detail
         {
             const uint32_t address = (core.transferAddress + i) & kRamMask;
             if (toSpu)
-                std::memcpy(&m_ram[address], iop + i * 2u, 2u);
+                m_ram[address] = loadLE<uint16_t>(iop + i * 2u);
             else
-                std::memcpy(iop + i * 2u, &m_ram[address], 2u);
+                storeLE<uint16_t>(iop + i * 2u, m_ram[address]);
         }
         checkIrqAll(core.transferAddress, words);
         core.transferAddress = (core.transferAddress + words) & kRamMask;
@@ -561,7 +562,8 @@ namespace ps2x::iop::detail
         {
             const uint32_t length = std::min<uint32_t>(bytes > offset ? bytes - offset : 0u, kBlockBytes / 2u);
             if (address + offset + length <= m_iopRam.size())
-                std::memcpy(target.data(), m_iopRam.data() + address + offset, length);
+                for (uint32_t i = 0; i < length / 2u; ++i)
+                    target[i] = loadLE<int16_t>(m_iopRam.data() + address + offset + i * 2u);
         };
         copy(0u, core.inputLeft);
         copy(kBlockBytes / 2u, core.inputRight);

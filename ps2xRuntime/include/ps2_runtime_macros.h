@@ -4,13 +4,8 @@
 #include <cmath>
 #include <cstring>
 #include <bit>
-#if defined(_MSC_VER)
-#include <intrin.h>
-#elif defined(USE_SSE2NEON)
-#include "sse2neon.h"
-#else
-#include <immintrin.h> // For SSE/AVX intrinsics
-#endif
+#include "ps2_simd.h"
+#include "ps2_endian.h"
 
 #include "ps2_runtime.h"
 
@@ -402,12 +397,12 @@ static inline uint16_t Ps2FastRead16(const uint8_t *rdram, uint32_t addr)
             wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
         }
         uint16_t value;
-        std::memcpy(&value, wrapped, sizeof(value));
+        value = Ps2LoadLE<decltype(value)>(wrapped);
         return value;
     }
 
     uint16_t value;
-    std::memcpy(&value, rdram + offset, sizeof(value));
+    value = Ps2LoadLE<decltype(value)>(rdram + offset);
     return value;
 }
 
@@ -422,12 +417,12 @@ static inline uint32_t Ps2FastRead32(const uint8_t *rdram, uint32_t addr)
             wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
         }
         uint32_t value;
-        std::memcpy(&value, wrapped, sizeof(value));
+        value = Ps2LoadLE<decltype(value)>(wrapped);
         return value;
     }
 
     uint32_t value;
-    std::memcpy(&value, rdram + offset, sizeof(value));
+    value = Ps2LoadLE<decltype(value)>(rdram + offset);
     return value;
 }
 
@@ -442,12 +437,12 @@ static inline uint64_t Ps2FastRead64(const uint8_t *rdram, uint32_t addr)
             wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
         }
         uint64_t value;
-        std::memcpy(&value, wrapped, sizeof(value));
+        value = Ps2LoadLE<decltype(value)>(wrapped);
         return value;
     }
 
     uint64_t value;
-    std::memcpy(&value, rdram + offset, sizeof(value));
+    value = Ps2LoadLE<decltype(value)>(rdram + offset);
     return value;
 }
 
@@ -462,12 +457,12 @@ static inline __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
             wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
         }
         __m128i value;
-        std::memcpy(&value, wrapped, sizeof(value));
+        value = Ps2LoadLE<decltype(value)>(wrapped);
         return value;
     }
 
     __m128i value;
-    std::memcpy(&value, rdram + offset, sizeof(value));
+    value = Ps2LoadLE<decltype(value)>(rdram + offset);
     return value;
 }
 
@@ -482,14 +477,14 @@ static inline void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16_t value)
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint16_t)))
     {
         uint8_t wrapped[sizeof(uint16_t)];
-        std::memcpy(wrapped, &value, sizeof(value));
+        Ps2StoreLE(wrapped, value);
         for (uint32_t i = 0; i < sizeof(uint16_t); ++i)
         {
             rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
         }
         return;
     }
-    std::memcpy(rdram + offset, &value, sizeof(value));
+    Ps2StoreLE(rdram + offset, value);
 }
 
 static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
@@ -498,14 +493,14 @@ static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
     {
         uint8_t wrapped[sizeof(uint32_t)];
-        std::memcpy(wrapped, &value, sizeof(value));
+        Ps2StoreLE(wrapped, value);
         for (uint32_t i = 0; i < sizeof(uint32_t); ++i)
         {
             rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
         }
         return;
     }
-    std::memcpy(rdram + offset, &value, sizeof(value));
+    Ps2StoreLE(rdram + offset, value);
 }
 
 static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
@@ -514,14 +509,14 @@ static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
     {
         uint8_t wrapped[sizeof(uint64_t)];
-        std::memcpy(wrapped, &value, sizeof(value));
+        Ps2StoreLE(wrapped, value);
         for (uint32_t i = 0; i < sizeof(uint64_t); ++i)
         {
             rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
         }
         return;
     }
-    std::memcpy(rdram + offset, &value, sizeof(value));
+    Ps2StoreLE(rdram + offset, value);
 }
 
 static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
@@ -530,14 +525,14 @@ static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
     if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
     {
         alignas(16) uint8_t wrapped[sizeof(__m128i)];
-        std::memcpy(wrapped, &value, sizeof(value));
+        Ps2StoreLE(wrapped, value);
         for (uint32_t i = 0; i < sizeof(__m128i); ++i)
         {
             rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
         }
         return;
     }
-    std::memcpy(rdram + offset, &value, sizeof(value));
+    Ps2StoreLE(rdram + offset, value);
 }
 
 #define FAST_READ8(addr) Ps2FastRead8(rdram, (uint32_t)(addr))
@@ -777,47 +772,26 @@ inline __m128i ps2_ppacb(__m128i rs, __m128i rt)
 #define PS2_PSRLVW(a, b) _mm_custom_srlv_epi32((__m128i)(a), (__m128i)(b))
 #define PS2_PSRAVW(a, b) _mm_custom_srav_epi32((__m128i)(a), (__m128i)(b))
 
+// Per-lane shifts by the low five bits of the matching lane of count.
+#define PS2_VARIABLE_SHIFT(a, count, lane, expr) \
+    [&]() -> int32_t { const int32_t x = _mm_extract_epi32((a), (lane)), n = _mm_extract_epi32((count), (lane)) & 0x1F; return (expr); }()
+#define PS2_VARIABLE_SHIFT4(a, count, expr)                                                                      \
+    _mm_set_epi32(PS2_VARIABLE_SHIFT(a, count, 3, expr), PS2_VARIABLE_SHIFT(a, count, 2, expr), \
+                  PS2_VARIABLE_SHIFT(a, count, 1, expr), PS2_VARIABLE_SHIFT(a, count, 0, expr))
+
 inline __m128i _mm_custom_sllv_epi32(__m128i a, __m128i count)
 {
-    alignas(16) int32_t a_arr[4];
-    alignas(16) int32_t count_arr[4];
-    alignas(16) int32_t result[4];
-
-    std::memcpy(a_arr, &a, sizeof(a));
-    std::memcpy(count_arr, &count, sizeof(count));
-
-    for (int i = 0; i < 4; i++)
-    {
-        result[i] = a_arr[i] << (count_arr[i] & 0x1F);
-    }
-
-    __m128i out;
-    std::memcpy(&out, result, sizeof(out));
-    return out;
+    return PS2_VARIABLE_SHIFT4(a, count, static_cast<int32_t>(static_cast<uint32_t>(x) << n));
 }
 
 inline __m128i _mm_custom_srlv_epi32(__m128i a, __m128i count)
 {
-    int32_t a_arr[4], count_arr[4], result[4];
-    _mm_storeu_si128((__m128i *)a_arr, a);
-    _mm_storeu_si128((__m128i *)count_arr, count);
-    for (int i = 0; i < 4; i++)
-    {
-        result[i] = (uint32_t)a_arr[i] >> (count_arr[i] & 0x1F);
-    }
-    return _mm_loadu_si128((__m128i *)result);
+    return PS2_VARIABLE_SHIFT4(a, count, static_cast<int32_t>(static_cast<uint32_t>(x) >> n));
 }
 
 inline __m128i _mm_custom_srav_epi32(__m128i a, __m128i count)
 {
-    int32_t a_arr[4], count_arr[4], result[4];
-    _mm_storeu_si128((__m128i *)a_arr, a);
-    _mm_storeu_si128((__m128i *)count_arr, count);
-    for (int i = 0; i < 4; i++)
-    {
-        result[i] = a_arr[i] >> (count_arr[i] & 0x1F);
-    }
-    return _mm_loadu_si128((__m128i *)result);
+    return PS2_VARIABLE_SHIFT4(a, count, x >> n);
 }
 
 // PMFHL function implementations
@@ -885,8 +859,8 @@ inline __m128i ps2_pmfhl(const Ctx *ctx, int mode)
 template <typename Ctx>
 inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
 {
-    alignas(16) uint32_t words[4];
-    _mm_store_si128(reinterpret_cast<__m128i *>(words), value);
+    const uint32_t words[4] = {static_cast<uint32_t>(_mm_extract_epi32(value, 0)), static_cast<uint32_t>(_mm_extract_epi32(value, 1)),
+                               static_cast<uint32_t>(_mm_extract_epi32(value, 2)), static_cast<uint32_t>(_mm_extract_epi32(value, 3))};
     ctx->lo = (ctx->lo & 0xFFFFFFFF00000000ull) | words[0];
     ctx->hi = (ctx->hi & 0xFFFFFFFF00000000ull) | words[1];
     ctx->lo1 = (ctx->lo1 & 0xFFFFFFFF00000000ull) | words[2];
@@ -925,7 +899,7 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
 inline int32_t ps2_cvt_w_s(float a)
 {
     uint32_t bits;
-    std::memcpy(&bits, &a, sizeof(bits));
+    bits = std::bit_cast<uint32_t>(a);
     if ((bits & 0x7F800000u) <= 0x4E800000u)
         return static_cast<int32_t>(a);
     return (bits & 0x80000000u) ? INT32_MIN : INT32_MAX;
@@ -996,10 +970,10 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
         for (uint32_t i = 0; i < 32; i++)
             src32[i] = combined[i];
         uint64_t lo0, lo1, hi0, hi1;
-        std::memcpy(&lo0, src32, 8);
-        std::memcpy(&lo1, src32 + 8, 8);
-        std::memcpy(&hi0, src32 + 16, 8);
-        std::memcpy(&hi1, src32 + 24, 8);
+        lo0 = Ps2LoadLE<uint64_t>(src32);
+        lo1 = Ps2LoadLE<uint64_t>(src32 + 8);
+        hi0 = Ps2LoadLE<uint64_t>(src32 + 16);
+        hi1 = Ps2LoadLE<uint64_t>(src32 + 24);
         // 256-bit right shift by sa bits
         uint64_t r0, r1;
         if (sa < 64)

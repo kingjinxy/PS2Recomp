@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2_endian.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -39,85 +40,98 @@ constexpr int KE_EVF_ILPAT = -423;
 constexpr int KE_WAIT_DELETE = -425;
 
 // SIF RPC Structures
+// A 32-bit field of a struct that lives in guest memory: little-endian there, whatever the host is.
+template <class T>
+struct Ps2LE
+{
+    T raw;
+    operator T() const { return Ps2LoadLE<T>(&raw); }
+    Ps2LE &operator=(T v)
+    {
+        Ps2StoreLE(&raw, v);
+        return *this;
+    }
+};
+
 struct t_SifRpcHeader
 {
-    uint32_t pkt_addr; // void*
-    uint32_t rpc_id;
-    int sema_id;
-    uint32_t mode;
+    Ps2LE<uint32_t> pkt_addr; // void*
+    Ps2LE<uint32_t> rpc_id;
+    Ps2LE<int> sema_id;
+    Ps2LE<uint32_t> mode;
 };
 
 struct t_SifRpcClientData
 {
     t_SifRpcHeader hdr;
-    uint32_t command;
-    uint32_t buf;          // void*
-    uint32_t cbuf;         // void*
-    uint32_t end_function; // func ptr
-    uint32_t end_param;    // void*
-    uint32_t server;       // t_SifRpcServerData*
+    Ps2LE<uint32_t> command;
+    Ps2LE<uint32_t> buf;          // void*
+    Ps2LE<uint32_t> cbuf;         // void*
+    Ps2LE<uint32_t> end_function; // func ptr
+    Ps2LE<uint32_t> end_param;    // void*
+    Ps2LE<uint32_t> server;       // t_SifRpcServerData*
 };
 
 struct t_SifRpcServerData
 {
-    int sid;
-    uint32_t func; // func ptr
-    uint32_t buf;  // void*
-    int size;
-    uint32_t cfunc; // func ptr
-    uint32_t cbuf;  // void*
-    int size2;
-    uint32_t client;   // t_SifRpcClientData*
-    uint32_t pkt_addr; // void*
-    int rpc_number;
-    uint32_t recvbuf; // void*
-    int rsize;
-    int rmode;
-    int rid;
-    uint32_t link; // t_SifRpcServerData*
-    uint32_t next; // t_SifRpcServerData*
-    uint32_t base; // t_SifRpcDataQueue*
+    Ps2LE<int> sid;
+    Ps2LE<uint32_t> func; // func ptr
+    Ps2LE<uint32_t> buf;  // void*
+    Ps2LE<int> size;
+    Ps2LE<uint32_t> cfunc; // func ptr
+    Ps2LE<uint32_t> cbuf;  // void*
+    Ps2LE<int> size2;
+    Ps2LE<uint32_t> client;   // t_SifRpcClientData*
+    Ps2LE<uint32_t> pkt_addr; // void*
+    Ps2LE<int> rpc_number;
+    Ps2LE<uint32_t> recvbuf; // void*
+    Ps2LE<int> rsize;
+    Ps2LE<int> rmode;
+    Ps2LE<int> rid;
+    Ps2LE<uint32_t> link; // t_SifRpcServerData*
+    Ps2LE<uint32_t> next; // t_SifRpcServerData*
+    Ps2LE<uint32_t> base; // t_SifRpcDataQueue*
 };
 
 struct t_SifRpcDataQueue
 {
-    int thread_id;
-    int active;
-    uint32_t link;  // t_SifRpcServerData*
-    uint32_t start; // t_SifRpcServerData*
-    uint32_t end;   // t_SifRpcServerData*
-    uint32_t next;  // t_SifRpcDataQueue*
+    Ps2LE<int> thread_id;
+    Ps2LE<int> active;
+    Ps2LE<uint32_t> link;  // t_SifRpcServerData*
+    Ps2LE<uint32_t> start; // t_SifRpcServerData*
+    Ps2LE<uint32_t> end;   // t_SifRpcServerData*
+    Ps2LE<uint32_t> next;  // t_SifRpcDataQueue*
 };
 
 struct ee_thread_status_t
 {
-    int status;           // 0x00
-    uint32_t func;        // 0x04
-    uint32_t stack;       // 0x08
-    int stack_size;       // 0x0C
-    uint32_t gp_reg;      // 0x10
-    int initial_priority; // 0x14
-    int current_priority; // 0x18
-    uint32_t attr;        // 0x1C
-    uint32_t option;      // 0x20
-    uint32_t waitType;    // 0x24
-    uint32_t waitId;      // 0x28
-    uint32_t wakeupCount; // 0x2C
+    Ps2LE<int> status;           // 0x00
+    Ps2LE<uint32_t> func;        // 0x04
+    Ps2LE<uint32_t> stack;       // 0x08
+    Ps2LE<int> stack_size;       // 0x0C
+    Ps2LE<uint32_t> gp_reg;      // 0x10
+    Ps2LE<int> initial_priority; // 0x14
+    Ps2LE<int> current_priority; // 0x18
+    Ps2LE<uint32_t> attr;        // 0x1C
+    Ps2LE<uint32_t> option;      // 0x20
+    Ps2LE<uint32_t> waitType;    // 0x24
+    Ps2LE<uint32_t> waitId;      // 0x28
+    Ps2LE<uint32_t> wakeupCount; // 0x2C
 };
 
 // PS2SDK EE kernel.h t_ee_thread. CreateThread consumes this full 0x24-byte
 // descriptor; it is not the attr-first IOP thread descriptor.
 struct ee_thread_t
 {
-    int status;
-    uint32_t func;
-    uint32_t stack;
-    int stack_size;
-    uint32_t gp_reg;
-    int initial_priority;
-    int current_priority;
-    uint32_t attr;
-    uint32_t option;
+    Ps2LE<int> status;
+    Ps2LE<uint32_t> func;
+    Ps2LE<uint32_t> stack;
+    Ps2LE<int> stack_size;
+    Ps2LE<uint32_t> gp_reg;
+    Ps2LE<int> initial_priority;
+    Ps2LE<int> current_priority;
+    Ps2LE<uint32_t> attr;
+    Ps2LE<uint32_t> option;
 };
 
 static_assert(sizeof(ee_thread_t) == 0x24u);
@@ -125,12 +139,12 @@ static_assert(sizeof(ee_thread_status_t) == 0x30u);
 
 struct ee_sema_t
 {
-    int count;
-    int max_count;
-    int init_count;
-    int wait_threads;
-    uint32_t attr;
-    uint32_t option;
+    Ps2LE<int> count;
+    Ps2LE<int> max_count;
+    Ps2LE<int> init_count;
+    Ps2LE<int> wait_threads;
+    Ps2LE<uint32_t> attr;
+    Ps2LE<uint32_t> option;
 };
 
 static_assert(sizeof(ee_sema_t) == 0x18u);

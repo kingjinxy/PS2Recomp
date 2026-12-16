@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ps2_thread.h"
 #include "runtime/gs/gs_backend.h"
 #include "runtime/gs/gs_texture_page_cache.h"
 
@@ -372,7 +373,7 @@ private:
     std::unique_ptr<RasterWorkers> m_workers;
 
     bool m_async = false;
-    std::thread m_gsThread;
+    Ps2Thread m_gsThread;
     mutable std::mutex m_queueMutex;
     mutable std::condition_variable m_queueReady;
     mutable std::condition_variable m_queueProgress;

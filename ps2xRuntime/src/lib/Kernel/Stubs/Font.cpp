@@ -1,4 +1,6 @@
 #include "Common.h"
+#include <bit>
+#include "ps2_endian.h"
 #include "Font.h"
 
 namespace ps2_stubs
@@ -7,7 +9,7 @@ namespace ps2_stubs
     {
         const uint32_t addr = gp + static_cast<uint32_t>(offset);
         if (uint8_t *p = getMemPtr(rdram, addr))
-            *reinterpret_cast<uint32_t *>(p) = value;
+            Ps2StoreLE<uint32_t>(p, value);
     }
 
     void sceeFontInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -47,7 +49,7 @@ namespace ps2_stubs
                     uint8_t *pkt = getMemPtr(rdram, pktAddr);
                     if (pkt)
                     {
-                        uint64_t *q = reinterpret_cast<uint64_t *>(pkt);
+                        Ps2LePtr<uint64_t> q(pkt);
                         const uint32_t dbp = a0 & 0x3FFFu;
                         constexpr uint8_t psm = 0u;
                         q[0] = makeGiftagAplusD(4u);
@@ -99,10 +101,10 @@ namespace ps2_stubs
             return;
         }
 
-        int width = static_cast<int>(*reinterpret_cast<const uint32_t *>(fontPtr + 0x00u));
-        int height = static_cast<int>(*reinterpret_cast<const uint32_t *>(fontPtr + 0x04u));
-        uint32_t raw8 = *reinterpret_cast<const uint32_t *>(fontPtr + 0x08u);
-        int fontDataSz = static_cast<int>(*reinterpret_cast<const uint32_t *>(fontPtr + 0x0cu));
+        int width = static_cast<int>(Ps2LoadLE<uint32_t>(fontPtr + 0x00u));
+        int height = static_cast<int>(Ps2LoadLE<uint32_t>(fontPtr + 0x04u));
+        uint32_t raw8 = Ps2LoadLE<uint32_t>(fontPtr + 0x08u);
+        int fontDataSz = static_cast<int>(Ps2LoadLE<uint32_t>(fontPtr + 0x0cu));
 
         uint32_t pointsize = raw8;
         uint32_t fontOff = static_cast<uint32_t>(fontId * static_cast<int>(kFontEntrySz));
@@ -110,12 +112,12 @@ namespace ps2_stubs
         {
             pointsize = raw8 - 0x40000000u;
             if (uint8_t *p = getMemPtr(rdram, kFontBase + fontOff + 0x20u))
-                *reinterpret_cast<uint32_t *>(p) = 1u;
+                Ps2StoreLE<uint32_t>(p, 1u);
         }
         else
         {
             if (uint8_t *p = getMemPtr(rdram, kFontBase + fontOff + 0x20u))
-                *reinterpret_cast<uint32_t *>(p) = 0u;
+                Ps2StoreLE<uint32_t>(p, 0u);
         }
 
         int tw = (width >= 0) ? (width >> 6) : ((width + 0x3f) >> 6);
@@ -124,7 +126,7 @@ namespace ps2_stubs
         uint32_t glyphSrc = fontDataAddr + static_cast<uint32_t>(fontDataSz) + 0x10u;
         uint32_t glyphAlloc = runtime->guestMalloc(0x2010u, 0x40u);
         if (uint8_t *p = getMemPtr(rdram, kFontBase + fontOff))
-            *reinterpret_cast<uint32_t *>(p) = glyphAlloc;
+            Ps2StoreLE<uint32_t>(p, glyphAlloc);
 
         if (glyphAlloc != 0u)
         {
@@ -136,13 +138,13 @@ namespace ps2_stubs
 
         uint32_t isDoubleByte = 0;
         if (const uint8_t *p = getConstMemPtr(rdram, kFontBase + fontOff + 0x20u))
-            isDoubleByte = *reinterpret_cast<const uint32_t *>(p);
+            isDoubleByte = Ps2LoadLE<uint32_t>(p);
         if (isDoubleByte == 0u)
         {
             uint32_t kernSrc = glyphSrc + 0x2010u;
             uint32_t kernAlloc = runtime->guestMalloc(0xc400u, 0x40u);
             if (glyphAlloc != 0u)
-                *reinterpret_cast<uint32_t *>(getMemPtr(rdram, glyphAlloc + 0x2000u)) = kernAlloc;
+                Ps2StoreLE<uint32_t>(getMemPtr(rdram, glyphAlloc + 0x2000u), kernAlloc);
             if (kernAlloc != 0u)
             {
                 uint8_t *dst = getMemPtr(rdram, kernAlloc);
@@ -155,7 +157,7 @@ namespace ps2_stubs
         auto writeFontField = [&](uint32_t off, uint32_t val)
         {
             if (uint8_t *p = getMemPtr(rdram, kFontBase + fontOff + off))
-                *reinterpret_cast<uint32_t *>(p) = val;
+                Ps2StoreLE<uint32_t>(p, val);
         };
         writeFontField(0x18u, pointsize);
         writeFontField(0x08u, static_cast<uint32_t>(tbp0));
@@ -187,7 +189,7 @@ namespace ps2_stubs
                 const uint8_t *imgSrc = getConstMemPtr(rdram, fontDataAddr + 0x10u);
                 if (pkt && imgSrc)
                 {
-                    uint64_t *q = reinterpret_cast<uint64_t *>(pkt);
+                    Ps2LePtr<uint64_t> q(pkt);
                     const uint32_t dbp = static_cast<uint32_t>(tbp0) & 0x3FFFu;
                     const uint32_t dbw = static_cast<uint32_t>(tw > 0 ? tw : 1) & 0x3Fu;
                     const uint32_t rrw = static_cast<uint32_t>(width > 0 ? width : 64);
@@ -614,20 +616,20 @@ namespace ps2_stubs
         const uint32_t fontOff = static_cast<uint32_t>(fontId * static_cast<int>(kFontEntrySz));
         uint32_t glyphPtr = 0;
         if (const uint8_t *p = getConstMemPtr(rdram, kFontBase + fontOff))
-            glyphPtr = *reinterpret_cast<const uint32_t *>(p);
+            glyphPtr = Ps2LoadLE<uint32_t>(p);
         if (glyphPtr != 0u)
         {
             if (runtime)
             {
                 uint32_t kernPtr = 0;
                 if (const uint8_t *kp = getConstMemPtr(rdram, glyphPtr + 0x2000u))
-                    kernPtr = *reinterpret_cast<const uint32_t *>(kp);
+                    kernPtr = Ps2LoadLE<uint32_t>(kp);
                 if (kernPtr != 0u)
                     runtime->guestFree(kernPtr);
                 runtime->guestFree(glyphPtr);
             }
             if (uint8_t *p = getMemPtr(rdram, kFontBase + fontOff))
-                *reinterpret_cast<uint32_t *>(p) = 0u;
+                Ps2StoreLE<uint32_t>(p, 0u);
             setReturnS32(ctx, 0);
         }
         else
@@ -659,7 +661,7 @@ namespace ps2_stubs
     {
         const uint32_t gp = getRegU32(ctx, 28);
         uint32_t sclx_bits, scly_bits;
-        std::memcpy(&sclx_bits, &ctx->f[12], sizeof(float));
+        sclx_bits = std::bit_cast<uint32_t>(ctx->f[12]);
         std::memcpy(&scly_bits, &ctx->f[13], sizeof(float));
         writeU32AtGp(rdram, gp, -0x7b54, sclx_bits);
         writeU32AtGp(rdram, gp, -0x7b50, scly_bits);

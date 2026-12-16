@@ -8,6 +8,8 @@
 #pragma once
 
 #include <cstdint>
+#include <bit>
+#include "ps2_endian.h"
 #include <cstring>
 
 namespace ps2vu
@@ -48,14 +50,14 @@ inline unsigned mulLoss(unsigned a, unsigned b)
 inline uint32_t bitsOf(float f)
 {
     uint32_t u;
-    std::memcpy(&u, &f, sizeof(u));
+    u = std::bit_cast<uint32_t>(f);
     return u;
 }
 
 inline float floatOf(uint32_t u)
 {
     float f;
-    std::memcpy(&f, &u, sizeof(f));
+    f = std::bit_cast<float>(u);
     return f;
 }
 

@@ -1,4 +1,5 @@
 #include "runtime/gs/ps2_gif_arbiter.h"
+#include "ps2_endian.h"
 #include <algorithm>
 #include <cstring>
 
@@ -13,7 +14,7 @@ bool GifArbiter::isImagePacket(const uint8_t *data, uint32_t sizeBytes)
         return false;
 
     uint64_t tagLo = 0;
-    std::memcpy(&tagLo, data, sizeof(tagLo));
+    tagLo = Ps2LoadLE<uint64_t>(data);
     const uint8_t flg = static_cast<uint8_t>((tagLo >> 58) & 0x3u);
     // FLG=3 ("disabled" in the GS manual) behaves exactly like IMAGE: NLOOP qwords of image data.
     return flg == 2u || flg == 3u;

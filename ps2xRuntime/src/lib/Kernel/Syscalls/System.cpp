@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "System.h"
 
 namespace ps2_syscalls
@@ -103,7 +104,7 @@ namespace ps2_syscalls
             return;
         }
 
-        uint32_t *param = reinterpret_cast<uint32_t *>(getMemPtr(rdram, paramAddr));
+        Ps2LePtr<uint32_t> param(getMemPtr(rdram, paramAddr));
 
         ensureOsdConfigInitialized();
         uint32_t raw;
@@ -129,7 +130,7 @@ namespace ps2_syscalls
             return;
         }
 
-        const uint32_t *param = reinterpret_cast<const uint32_t *>(getConstMemPtr(rdram, paramAddr));
+        Ps2LePtr<uint32_t> param(getConstMemPtr(rdram, paramAddr));
         uint32_t raw = param ? *param : 0;
         raw = sanitizeOsdConfigRaw(raw);
         {
@@ -446,7 +447,7 @@ namespace ps2_syscalls
 
         if (uint8_t *ptr = getMemPtr(rdram, guestAddr))
         {
-            std::memcpy(ptr, &value, sizeof(value));
+            Ps2StoreLE(ptr, value);
         }
     }
 
@@ -660,7 +661,7 @@ namespace ps2_syscalls
             }
 
             uint32_t entry = 0u;
-            std::memcpy(&entry, entryPtr, sizeof(entry));
+            entry = Ps2LoadLE<uint32_t>(entryPtr);
             if (entry == target || normalizeKernelAlias(entry) == targetNorm)
             {
                 return addr;
@@ -863,7 +864,7 @@ namespace ps2_syscalls
             }
 
             uint32_t entry = 0;
-            std::memcpy(&entry, entryPtr, sizeof(entry));
+            entry = Ps2LoadLE<uint32_t>(entryPtr);
             ++scannedWords;
 
             if (firstWordCount < kFindAddressWordSamples)
@@ -981,7 +982,7 @@ namespace ps2_syscalls
         uint32_t handler = 0;
         if (const uint8_t *ptr = getConstMemPtr(rdram, entryAddr))
         {
-            std::memcpy(&handler, ptr, sizeof(handler));
+            handler = Ps2LoadLE<uint32_t>(ptr);
         }
         setReturnU32(ctx, handler);
     }

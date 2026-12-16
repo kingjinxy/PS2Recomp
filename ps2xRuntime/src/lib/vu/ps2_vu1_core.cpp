@@ -1,4 +1,6 @@
 #include "runtime/ps2_dropped.h"
+#include <bit>
+#include "ps2_endian.h"
 #include "runtime/ps2_vu1.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/gs/gs_frontend.h"
@@ -142,7 +144,7 @@ float VU1Interpreter::broadcast(const float *vf, uint8_t bc)
 float VU1Interpreter::normalizeResult(float value, uint32_t &laneFlags) const
 {
     uint32_t bits = 0;
-    std::memcpy(&bits, &value, sizeof(bits));
+    bits = std::bit_cast<uint32_t>(value);
     const uint32_t sign = bits & 0x80000000u;
     const uint32_t magnitude = bits & 0x7FFFFFFFu;
     const uint32_t exponent = (bits >> 23) & 0xFFu;
@@ -163,7 +165,7 @@ float VU1Interpreter::normalizeResult(float value, uint32_t &laneFlags) const
         bits = sign | 0x7F7FFFFFu;
     }
 
-    std::memcpy(&value, &bits, sizeof(value));
+    value = std::bit_cast<float>(bits);
     return value;
 }
 
@@ -232,7 +234,7 @@ void VU1Interpreter::normalizeFmacResult(float *result, uint8_t dest,
             // Rounding toward zero, a normal result below the largest float means the exact result was in
             // range and not zero, so the sign is the only flag.
             uint32_t bits = 0;
-            std::memcpy(&bits, &result[component], sizeof(bits));
+            bits = std::bit_cast<uint32_t>(result[component]);
             const uint32_t magnitude = bits & 0x7FFFFFFFu;
             if (magnitude >= 0x00800000u && magnitude < 0x7F7FFFFFu)
             {
@@ -813,7 +815,7 @@ void VU1Interpreter::progressXgkick()
         if (m_xgkick.currentTagEnd == 0u)
         {
             uint64_t tagLo = 0;
-            std::memcpy(&tagLo, m_xgkick.packet.data() + qwordOffset, sizeof(tagLo));
+            tagLo = Ps2LoadLE<uint64_t>(m_xgkick.packet.data() + qwordOffset);
             const uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFFu);
             const uint32_t format = static_cast<uint32_t>((tagLo >> 58) & 0x3u);
             uint32_t nreg = static_cast<uint32_t>((tagLo >> 60) & 0xFu);
@@ -1455,8 +1457,8 @@ VU1Interpreter::InstructionUsage VU1Interpreter::decodeLowerUsage(uint32_t lower
 VU1Interpreter::DecodedInstructionPair VU1Interpreter::decodeInstructionPair(const uint8_t *vuCode, uint32_t pc) const
 {
     DecodedInstructionPair decoded;
-    std::memcpy(&decoded.lower, vuCode + pc, sizeof(decoded.lower));
-    std::memcpy(&decoded.upper, vuCode + pc + sizeof(decoded.lower), sizeof(decoded.upper));
+    decoded.lower = Ps2LoadLE<std::remove_cvref_t<decltype(decoded.lower)>>(vuCode + pc);
+    decoded.upper = Ps2LoadLE<std::remove_cvref_t<decltype(decoded.upper)>>(vuCode + pc + sizeof(decoded.lower));
     decoded.iBit = (decoded.upper & 0x80000000u) != 0u;
     decoded.eBit = (decoded.upper & 0x40000000u) != 0u;
     decoded.mBit = (decoded.upper & 0x20000000u) != 0u;
@@ -1626,7 +1628,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         {
             execUpper(decoded.upper);
             float immediate = 0.0f;
-            std::memcpy(&immediate, &decoded.lower, sizeof(immediate));
+            immediate = std::bit_cast<float>(decoded.lower);
             m_state.i = normalizeOperand(immediate);
         }
         else if (decoded.upperVfShadowReg != 0u)

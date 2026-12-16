@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "CD.h"
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
@@ -493,7 +494,7 @@ namespace ps2_stubs
 
         for (int i = 0; i < 64; ++i)
         {
-            uint32_t *entry = reinterpret_cast<uint32_t *>(getMemPtr(rdram, chainAddr + (i * 16)));
+            Ps2LePtr<uint32_t> entry(getMemPtr(rdram, chainAddr + (i * 16)));
             if (!entry)
             {
                 ok = false;
@@ -756,7 +757,7 @@ namespace ps2_stubs
 
         void finishCdStRead(uint8_t *rdram, R5900Context *ctx, const CdStReadContinuation &state, int32_t error)
         {
-            if (int32_t *errorOut = reinterpret_cast<int32_t *>(getMemPtr(rdram, state.errorAddress)); errorOut)
+            if (Ps2LePtr<int32_t> errorOut(getMemPtr(rdram, state.errorAddress)); errorOut)
             {
                 *errorOut = error;
             }
@@ -908,7 +909,7 @@ namespace ps2_stubs
         state.buffer = buffer;
         state.errorAddress = errorAddress;
 
-        if (int32_t *errorOut = reinterpret_cast<int32_t *>(getMemPtr(rdram, errorAddress)); errorOut)
+        if (Ps2LePtr<int32_t> errorOut(getMemPtr(rdram, errorAddress)); errorOut)
         {
             *errorOut = 0;
         }
@@ -1026,7 +1027,7 @@ namespace ps2_stubs
     void sceCdTrayReq(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         uint32_t statusPtr = getRegU32(ctx, 5);
-        if (uint32_t *status = reinterpret_cast<uint32_t *>(getMemPtr(rdram, statusPtr)); status)
+        if (Ps2LePtr<uint32_t> status(getMemPtr(rdram, statusPtr)); status)
         {
             *status = 0;
         }

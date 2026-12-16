@@ -1,4 +1,5 @@
 #include "runtime/ps2_memory.h"
+#include "ps2_endian.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
 #include "ps2_log.h"
@@ -26,7 +27,7 @@ namespace
     {
         inRange(offset, sizeof(T), regionSize, op, address);
         T value{};
-        std::memcpy(&value, base + offset, sizeof(T));
+        value = Ps2LoadLE<std::remove_cvref_t<decltype(value)>>(base + offset);
         return value;
     }
 
@@ -34,7 +35,7 @@ namespace
     inline void storeScalar(uint8_t *base, uint32_t offset, size_t regionSize, T value, const char *op, uint32_t address)
     {
         inRange(offset, sizeof(T), regionSize, op, address);
-        std::memcpy(base + offset, &value, sizeof(T));
+        Ps2StoreLE(base + offset, value);
     }
 
     inline bool isGsPrivReg(uint32_t addr)
@@ -1763,7 +1764,7 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
         if (!appendDmaSource(tadr, 16u, tagBytes))
             break;
         uint64_t tag = 0;
-        std::memcpy(&tag, tagBytes.data(), sizeof(tag));
+        tag = Ps2LoadLE<uint64_t>(tagBytes.data());
         const uint32_t tagQwc = static_cast<uint32_t>(tag & 0xFFFFu);
         const uint32_t id = static_cast<uint32_t>((tag >> 28u) & 0x7u);
         const uint32_t addr = static_cast<uint32_t>(tag >> 32u);
@@ -1917,7 +1918,7 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
                 break;
             }
             uint64_t tag = 0;
-            std::memcpy(&tag, tagBytes, sizeof(tag));
+            tag = Ps2LoadLE<uint64_t>(tagBytes);
             const uint32_t tagQwc = static_cast<uint32_t>(tag & 0xFFFFu);
             const uint32_t id = static_cast<uint32_t>((tag >> 28u) & 0x7u);
             const uint32_t addr = static_cast<uint32_t>(tag >> 32u);

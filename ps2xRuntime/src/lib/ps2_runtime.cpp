@@ -1,4 +1,6 @@
+#include "ps2_thread.h"
 #include "runtime/ps2_overlay.h"
+#include "ps2_endian.h"
 #include <set>
 #include <unordered_map>
 #include "ps2_runtime.h"
@@ -236,9 +238,7 @@ namespace
         state.q = ctx->vu0_q;
         state.p = ctx->vu0_p;
         state.i = ctx->vu0_i;
-        alignas(16) uint32_t rWords[4]{};
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(rWords), _mm_castps_si128(ctx->vu0_r));
-        state.r = 0x3F800000u | (rWords[0] & 0x007FFFFFu);
+        state.r = 0x3F800000u | (static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_castps_si128(ctx->vu0_r))) & 0x007FFFFFu);
         state.pc = ctx->vu0_pc;
         state.mac = ctx->vu0_mac_flags;
         state.clip = ctx->vu0_clip_flags;
@@ -882,6 +882,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
         return false;
     }
 
+    Ps2ElfHeaderFromLE(header);
     if (header.magic != ELF_MAGIC)
     {
         std::cerr << "Invalid ELF magic number" << std::endl;
@@ -942,6 +943,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
             return false;
         }
 
+        Ps2ProgramHeaderFromLE(ph);
         if (ph.type != PT_LOAD || ph.memsz == 0u)
         {
             continue;
@@ -1206,7 +1208,7 @@ namespace
                 continue;
             }
             uint32_t id = 0u;
-            std::memcpy(&id, rdram + base + 4u, sizeof(id));
+            id = Ps2LoadLE<uint32_t>(rdram + base + 4u);
             const auto it = overlayTable().functions.find((static_cast<uint64_t>(id) << 32u) | address);
             if (it != overlayTable().functions.end())
             {
@@ -1365,7 +1367,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
             return false;
         }
 
-        std::memcpy(&out, rdram + addr, sizeof(uint32_t));
+        out = Ps2LoadLE<std::remove_cvref_t<decltype(out)>>(rdram + addr);
         return true;
     };
 
@@ -2299,8 +2301,8 @@ void PS2Runtime::Store64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
 
 void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m128i value)
 {
-    alignas(16) uint64_t _parts[2];
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(_parts), value);
+    const uint64_t _parts[2] = {static_cast<uint64_t>(_mm_cvtsi128_si64(value)),
+                                static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(value, 8)))};
     ps2TraceGuestWrite(rdram, vaddr, 16u, _parts[0], _parts[1], "WRITE128", ctx);
     try
     {
@@ -2450,7 +2452,7 @@ void PS2Runtime::setEeSyscallOverride(uint8_t *rdram, uint32_t syscallNumber, ui
         return;
     }
     const uint32_t guestAddress = static_cast<uint32_t>(address);
-    std::memcpy(rdram + guestAddress, &handler, sizeof(handler));
+    Ps2StoreLE(rdram + guestAddress, handler);
     if (handler == 0u)
     {
         m_eeSyscallMirrorAddresses.erase(guestAddress);
@@ -2476,13 +2478,13 @@ void PS2Runtime::initializeEeKernelState(uint8_t *rdram)
     for (const uint32_t address : m_eeSyscallMirrorAddresses)
     {
         const uint32_t zero = 0u;
-        std::memcpy(rdram + address, &zero, sizeof(zero));
+        Ps2StoreLE(rdram + address, zero);
     }
     m_eeSyscallMirrorAddresses.clear();
     const uint32_t high = kTableGuestBase >> 16;
     const uint32_t low = kTableGuestBase & 0xFFFFu;
-    std::memcpy(rdram + kProbeBase, &high, sizeof(high));
-    std::memcpy(rdram + kProbeBase + 8u, &low, sizeof(low));
+    Ps2StoreLE(rdram + kProbeBase, high);
+    Ps2StoreLE(rdram + kProbeBase + 8u, low);
     m_eeSyscallMirrorAddresses.insert(kProbeBase);
     m_eeSyscallMirrorAddresses.insert(kProbeBase + 8u);
 
@@ -2495,7 +2497,7 @@ void PS2Runtime::initializeEeKernelState(uint8_t *rdram)
             continue;
         }
         const uint32_t guestAddress = static_cast<uint32_t>(address);
-        std::memcpy(rdram + guestAddress, &handler, sizeof(handler));
+        Ps2StoreLE(rdram + guestAddress, handler);
         m_eeSyscallMirrorAddresses.insert(guestAddress);
     }
 }
@@ -2543,7 +2545,7 @@ void PS2Runtime::run()
         }
     }
 
-    std::thread gameThread([&]()
+    Ps2Thread gameThread([&]()
                            {
         ThreadNaming::SetCurrentThreadName("GameThread");
         try

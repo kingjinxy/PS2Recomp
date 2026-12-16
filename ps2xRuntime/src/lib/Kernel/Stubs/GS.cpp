@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "GS.h"
 #include "ps2_log.h"
 #include "runtime/gs/ps2_gs_common.h"
@@ -678,7 +679,7 @@ namespace ps2_stubs
         uint32_t dsay = static_cast<uint32_t>(img.y);
 
         // Full messy
-        uint64_t *q = reinterpret_cast<uint64_t *>(pkt);
+        Ps2LePtr<uint64_t> q(pkt);
         q[0] = makeGiftagAplusD(4u);
         q[1] = 0xEULL;
         q[2] = (static_cast<uint64_t>(img.psm & 0x3Fu) << 24) | (static_cast<uint64_t>(1u) << 16) |
@@ -766,7 +767,7 @@ namespace ps2_stubs
             return;
         }
 
-        uint64_t *q = reinterpret_cast<uint64_t *>(pkt);
+        Ps2LePtr<uint64_t> q(pkt);
         q[0] = makeGiftagAplusD(4u);
         q[1] = 0xEULL;
         q[2] = bitbltbuf;
@@ -824,7 +825,7 @@ namespace ps2_stubs
             setReturnS32(ctx, -1);
             return;
         }
-        std::memcpy(&tag, tagPtr, sizeof(tag));
+        Ps2LoadWords<uint64_t>(tag, tagPtr);
         const uint32_t nloop = static_cast<uint32_t>(tag.lo & 0x7FFFu);
         std::vector<GsRegPairMem> pairs(nloop);
         if (nloop != 0u && !readGsRegPairs(rdram, tagAddr + 16u, pairs.data(), nloop))
@@ -905,7 +906,7 @@ namespace ps2_stubs
             setReturnS32(ctx, -1);
             return;
         }
-        std::memcpy(dst, &clear, sizeof(clear));
+        Ps2StoreWords<uint64_t>(dst, clear);
         // libgraph returns the packet length in qwords.
         setReturnS32(ctx, static_cast<int32_t>(sizeof(clear) / 16u));
     }
@@ -1051,7 +1052,7 @@ namespace ps2_stubs
             return;
         }
         libgraphDefDispEnv(env, psm, w, h, dx, dy);
-        std::memcpy(getMemPtr(rdram, envAddr), &env, sizeof(env));
+        Ps2StoreWords<uint64_t>(getMemPtr(rdram, envAddr), env);
         setReturnS32(ctx, 0);
     }
 
@@ -1092,7 +1093,7 @@ namespace ps2_stubs
             setReturnS32(ctx, 8);
             return;
         }
-        std::memcpy(ptr, &env, sizeof(env));
+        Ps2StoreWords<uint64_t>(ptr, env);
 
         setReturnS32(ctx, 8);
     }
@@ -1136,7 +1137,7 @@ namespace ps2_stubs
             return;
         }
 
-        std::memcpy(ptr, &env, sizeof(env));
+        Ps2StoreWords<uint64_t>(ptr, env);
         setReturnS32(ctx, 8);
     }
 

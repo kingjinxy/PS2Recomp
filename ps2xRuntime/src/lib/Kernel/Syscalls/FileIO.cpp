@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "FileIO.h"
 
 namespace ps2_syscalls
@@ -375,7 +376,12 @@ namespace ps2_syscalls
         encodePs2Time(status.created, guest.ctime);
         encodePs2Time(status.accessed, guest.atime);
         encodePs2Time(status.modified, guest.mtime);
-        std::memcpy(ps2StatBuf, &guest, sizeof(guest));
+        {
+            io_stat_t out = guest; // mode, attr, size and hisize are words; the times are bytes
+            Ps2SwapWords<uint32_t>(out.mode); Ps2SwapWords<uint32_t>(out.attr);
+            Ps2SwapWords<uint32_t>(out.size); Ps2SwapWords<uint32_t>(out.hisize);
+            std::memcpy(ps2StatBuf, &out, sizeof(out));
+        }
         ps2TraceGuestRangeWrite(rdram, statBufAddr, sizeof(guest), "fioGetstat", ctx);
         setReturnS32(ctx, 0);
     }

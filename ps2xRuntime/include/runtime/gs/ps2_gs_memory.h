@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "ps2_endian.h"
 #include <cstring>
 #include <type_traits>
 #include <array>
@@ -469,7 +470,7 @@ namespace GSMem
 		u8* ptr = &data[byte_addr];
 
 		PackedT old;
-		std::memcpy(&old, ptr, sizeof(PackedT));
+		old = Ps2LoadLE<std::remove_cvref_t<decltype(old)>>(ptr);
 
 		switch (psm)
 		{
@@ -481,20 +482,20 @@ namespace GSMem
 		case Z16S:
 		case P8:
 		case P8H:
-			std::memcpy(ptr, &value, sizeof(PackedT));
+			Ps2StoreLE(ptr, value);
 			break;
 		case C24:
 		case Z24:
 			// RMW
 			value = (old & 0xFF000000) | (value & 0x00FFFFFF);
-			std::memcpy(ptr, &value, sizeof(PackedT));
+			Ps2StoreLE(ptr, value);
 			break;
 		case P4:
 		case P4HL:
 		case P4HH:
 			// RMW
 			value = (old &~(0x0F << shift)) | ((value & 0x0F) << shift);
-			std::memcpy(ptr, &value, sizeof(PackedT));
+			Ps2StoreLE(ptr, value);
 			break;
 		default:
 			break;
@@ -511,7 +512,7 @@ namespace GSMem
 
 		const u8* source = cache ? cache->Resolve(data, byte_addr) : data + byte_addr;
 		PackedT v;
-		std::memcpy(&v, source, sizeof(PackedT));
+		v = Ps2LoadLE<std::remove_cvref_t<decltype(v)>>(source);
 
 		switch (psm)
 		{

@@ -1,4 +1,5 @@
 #include "ps2_debug_panel.h"
+#include "ps2_endian.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_log.h"
@@ -199,7 +200,7 @@ namespace
             return false;
         }
 
-        std::memcpy(&out, ptr, sizeof(T));
+        out = Ps2LoadLE<std::remove_cvref_t<decltype(out)>>(ptr);
         return true;
     }
 
@@ -379,7 +380,7 @@ namespace
         }
 
         uint32_t value = 0u;
-        std::memcpy(&value, ptr, sizeof(value));
+        value = Ps2LoadLE<uint32_t>(ptr);
         return value;
     }
 

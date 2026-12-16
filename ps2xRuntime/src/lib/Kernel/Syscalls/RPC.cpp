@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "RPC.h"
 #include "../../ps2_iop_transport.h"
 
@@ -163,7 +164,7 @@ namespace ps2_syscalls
 
         if (resultAddr != 0)
         {
-            int32_t *hostResult = reinterpret_cast<int32_t *>(getMemPtr(rdram, resultAddr));
+            Ps2LePtr<int32_t> hostResult(getMemPtr(rdram, resultAddr));
             if (hostResult)
             {
                 *hostResult = stoppedByEmulator ? moduleResult : (knownModule ? 0 : -1);

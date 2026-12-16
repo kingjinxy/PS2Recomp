@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
 
@@ -1571,11 +1572,11 @@ namespace ps2_stubs
             }
 
             std::memset(data, 0, kMpegCallbackDataSize);
-            *reinterpret_cast<uint32_t *>(data + 0x00u) = event.streamType;
-            *reinterpret_cast<uint32_t *>(data + 0x08u) = event.dataAddr;
-            *reinterpret_cast<uint32_t *>(data + 0x0Cu) = event.len;
-            *reinterpret_cast<uint64_t *>(data + 0x10u) = event.pts;
-            *reinterpret_cast<uint64_t *>(data + 0x18u) = event.dts;
+            Ps2StoreLE<uint32_t>(data + 0x00u, event.streamType);
+            Ps2StoreLE<uint32_t>(data + 0x08u, event.dataAddr);
+            Ps2StoreLE<uint32_t>(data + 0x0Cu, event.len);
+            Ps2StoreLE<uint64_t>(data + 0x10u, event.pts);
+            Ps2StoreLE<uint64_t>(data + 0x18u, event.dts);
             return true;
         }
 
@@ -1958,12 +1959,12 @@ namespace ps2_stubs
             uint8_t *p = getMemPtr(rdram, addr);
             if (!p)
                 continue;
-            uint32_t ptr = *reinterpret_cast<uint32_t *>(p);
+            uint32_t ptr = Ps2LoadLE<uint32_t>(p);
             if (ptr != 0u)
             {
                 uint8_t *q = getMemPtr(rdram, ptr + 0x28u);
                 if (q)
-                    *reinterpret_cast<uint32_t *>(q) = 0u;
+                    Ps2StoreLE<uint32_t>(q, 0u);
             }
         }
         setReturnU32(ctx, 1u);
@@ -1972,14 +1973,14 @@ namespace ps2_stubs
     static void mpegGuestWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
     {
         if (uint8_t *p = getMemPtr(rdram, addr))
-            *reinterpret_cast<uint32_t *>(p) = value;
+            Ps2StoreLE<uint32_t>(p, value);
     }
     static void mpegGuestWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
     {
         if (uint8_t *p = getMemPtr(rdram, addr))
         {
-            *reinterpret_cast<uint32_t *>(p) = static_cast<uint32_t>(value);
-            *reinterpret_cast<uint32_t *>(p + 4) = static_cast<uint32_t>(value >> 32);
+            Ps2StoreLE<uint32_t>(p, static_cast<uint32_t>(value));
+            Ps2StoreLE<uint32_t>(p + 4, static_cast<uint32_t>(value >> 32));
         }
     }
 
@@ -2056,7 +2057,7 @@ namespace ps2_stubs
 
         uint32_t setDynamicRet = a1_init;
         if (uint8_t *p = getMemPtr(rdram, puVar4 + 8))
-            setDynamicRet = *reinterpret_cast<uint32_t *>(p);
+            setDynamicRet = Ps2LoadLE<uint32_t>(p);
         mpegGuestWrite32(rdram, puVar4 + 12, setDynamicRet);
 
         setReturnU32(ctx, setDynamicRet);
@@ -2395,14 +2396,14 @@ namespace ps2_stubs
 
         if (uint8_t *base = getMemPtr(rdram, mpegAddr))
         {
-            const uint32_t iVar1 = *reinterpret_cast<uint32_t *>(base + 0x40);
+            const uint32_t iVar1 = Ps2LoadLE<uint32_t>(base + 0x40);
             if (uint8_t *inner = getMemPtr(rdram, iVar1))
             {
-                *reinterpret_cast<uint32_t *>(inner + 0xb0) = 1;
-                *reinterpret_cast<uint32_t *>(inner + 0xd8) = (getRegU32(ctx, 5) & 0x0FFFFFFFu) | 0x20000000u;
-                *reinterpret_cast<uint32_t *>(inner + 0xe4) = getRegU32(ctx, 6);
-                *reinterpret_cast<uint32_t *>(inner + 0xdc) = 0;
-                *reinterpret_cast<uint32_t *>(inner + 0xe0) = 0;
+                Ps2StoreLE<uint32_t>(inner + 0xb0, 1);
+                Ps2StoreLE<uint32_t>(inner + 0xd8, (getRegU32(ctx, 5) & 0x0FFFFFFFu) | 0x20000000u);
+                Ps2StoreLE<uint32_t>(inner + 0xe4, getRegU32(ctx, 6));
+                Ps2StoreLE<uint32_t>(inner + 0xdc, 0);
+                Ps2StoreLE<uint32_t>(inner + 0xe0, 0);
             }
         }
 
@@ -2520,7 +2521,7 @@ namespace ps2_stubs
         {
             return;
         }
-        uint32_t inner = *reinterpret_cast<uint32_t *>(base + 0x40);
+        uint32_t inner = Ps2LoadLE<uint32_t>(base + 0x40);
         if (inner == 0u)
             return;
         mpegGuestWrite32(rdram, param_1 + 0x00u, 0u);

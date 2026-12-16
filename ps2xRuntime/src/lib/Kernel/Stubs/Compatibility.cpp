@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "Compatibility.h"
 #include "ps2_log.h"
 
@@ -111,7 +112,7 @@ namespace ps2_stubs
             if (uint8_t *dst = getMemPtr(rdram, wcAddr))
             {
                 const uint32_t out = static_cast<uint32_t>(ch);
-                std::memcpy(dst, &out, sizeof(out));
+                Ps2StoreLE(dst, out);
             }
         }
         setReturnS32(ctx, (ch == 0u) ? 0 : 1);

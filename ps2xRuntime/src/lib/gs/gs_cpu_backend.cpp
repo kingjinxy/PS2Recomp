@@ -1,4 +1,6 @@
+#include "ps2_thread.h"
 #include "runtime/gs/gs_cpu_backend.h"
+#include "ps2_endian.h"
 #include "ThreadNaming.h"
 #include "runtime/gs/ps2_gs_common.h"
 #include "runtime/gs/ps2_gs_psmct16.h"
@@ -771,7 +773,7 @@ public:
             m_stop = true;
         }
         m_start.notify_all();
-        for (std::thread &thread : m_threads)
+        for (Ps2Thread &thread : m_threads)
             thread.join();
     }
 
@@ -852,7 +854,7 @@ private:
     }
 
     uint32_t m_participants = 1;
-    std::vector<std::thread> m_threads;
+    std::vector<Ps2Thread> m_threads;
     std::mutex m_mutex;
     std::condition_variable m_start;
     std::condition_variable m_done;
@@ -872,7 +874,7 @@ namespace
                 return static_cast<uint32_t>(std::clamp(std::atoi(value), 1, 16));
             // The EE game thread and the host window each need a core; 3D scenes are fill-rate bound and
             // keep scaling with every raster thread up to that (20 -> 27 vblanks/s on 8 cores going 4 -> 6).
-            const uint32_t cores = std::max(1u, std::thread::hardware_concurrency());
+            const uint32_t cores = std::max(1u, Ps2Thread::hardware_concurrency());
             return std::clamp(cores > 2u ? cores - 2u : 1u, 1u, 8u);
         }();
         return participants;
@@ -1490,7 +1492,7 @@ void GSCpuBackend::FinishTracked()
     for (const std::vector<UndoEntry> &log : m_undoLogs)
         for (auto entry = log.rbegin(); entry != log.rend(); ++entry)
             if (entry->offset - lastPage < GSMem::TexturePageCache::kPageSize && !drawnBeforeCopy(*entry))
-                std::memcpy(m_pageRebuildScratch.data() + (entry->offset - lastPage), &entry->old, sizeof(entry->old));
+                Ps2StoreLE(m_pageRebuildScratch.data() + (entry->offset - lastPage), entry->old);
     m_texturePageCache.SetCopy(m_pageRebuildScratch.data(), lastPage);
 }
 
@@ -1541,7 +1543,7 @@ void GSCpuBackend::SetAsync(bool enabled)
             m_queueStop = false;
         }
         m_async = true;
-        m_gsThread = std::thread([this]() { RunQueue(); });
+        m_gsThread = Ps2Thread([this]() { RunQueue(); });
         return;
     }
     WaitForQueue();
@@ -2393,7 +2395,7 @@ namespace
         case GS_PSM_Z24:
         {
             uint32_t value;
-            std::memcpy(&value, pixel, sizeof(value));
+            value = Ps2LoadLE<uint32_t>(pixel);
             return value & 0x00FFFFFFu;
         }
         case GS_PSM_CT16:
@@ -2402,13 +2404,13 @@ namespace
         case GS_PSM_Z16S:
         {
             uint16_t value;
-            std::memcpy(&value, pixel, sizeof(value));
+            value = Ps2LoadLE<uint16_t>(pixel);
             return value;
         }
         default:
         {
             uint32_t value;
-            std::memcpy(&value, pixel, sizeof(value));
+            value = Ps2LoadLE<uint32_t>(pixel);
             return value;
         }
         }
@@ -2422,9 +2424,9 @@ namespace
         case GS_PSM_Z24:
         {
             uint32_t old;
-            std::memcpy(&old, pixel, sizeof(old));
+            old = Ps2LoadLE<uint32_t>(pixel);
             value = (old & 0xFF000000u) | (value & 0x00FFFFFFu);
-            std::memcpy(pixel, &value, sizeof(value));
+            Ps2StoreLE(pixel, value);
             break;
         }
         case GS_PSM_CT16:
@@ -2433,11 +2435,11 @@ namespace
         case GS_PSM_Z16S:
         {
             const uint16_t half = static_cast<uint16_t>(value);
-            std::memcpy(pixel, &half, sizeof(half));
+            Ps2StoreLE(pixel, half);
             break;
         }
         default:
-            std::memcpy(pixel, &value, sizeof(value));
+            Ps2StoreLE(pixel, value);
             break;
         }
     }
@@ -2455,7 +2457,7 @@ __attribute__((always_inline)) inline void GSCpuBackend::RecordUndo(const PixelP
     entry.y = y;
     entry.x = x;
     entry.offset = offset;
-    std::memcpy(&entry.old, pixel, sizeof(entry.old));
+    entry.old = Ps2LoadLE<std::remove_cvref_t<decltype(entry.old)>>(pixel);
     pipe.undo->push_back(entry);
 }
 
@@ -3852,7 +3854,8 @@ void GSCpuBackend::UploadImageNow(const uint8_t *data, uint32_t sizeBytes)
         auto writeDirectPixel = [&](const uint8_t *bytes)
         {
             uint32_t value = 0u;
-            std::memcpy(&value, bytes, bytesPerPixel);
+            for (uint32_t i = 0; i < bytesPerPixel; ++i)
+                value |= static_cast<uint32_t>(bytes[i]) << (8u * i);
             WriteVramUnlocked(dpsm, dbp, dbw, m_transferState.x, m_transferState.y, value);
             advancePixel(1u);
         };
@@ -4167,7 +4170,7 @@ bool GSCpuBackend::CopyFrameToHostRgba(const GSFrameReg &frame,
                     const uint64_t offset = static_cast<uint64_t>(baseBytes) + static_cast<uint64_t>(sy) * stride + static_cast<uint64_t>(sx) * 2u;
                     if (offset + 2u > m_vramSize)
                         return false;
-                    std::memcpy(&color, m_vram + offset, sizeof(color));
+                    color = Ps2LoadLE<uint16_t>(m_vram + offset);
                 }
                 const uint32_t r = color & 31u;
                 const uint32_t g = (color >> 5u) & 31u;

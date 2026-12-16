@@ -1,3 +1,4 @@
+#include "ps2_endian.h"
 #include "runtime/ps2_dropped.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
@@ -34,9 +35,7 @@ namespace
 
     static inline uint64_t loadLE64(const uint8_t *p)
     {
-        uint64_t v;
-        std::memcpy(&v, p, 8);
-        return v;
+        return Ps2LoadLE<uint64_t>(p);
     }
 
     struct PackedGifPacketTag
@@ -1403,7 +1402,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
     case GS_REG_HWREG:
     {
         uint8_t buf[8];
-        std::memcpy(buf, &value, 8);
+        Ps2StoreLE<uint64_t>(buf, value);
         processImageData(buf, 8);
         break;
     }

@@ -1,0 +1,377 @@
+// PS3 implementation of the raylib subset in raylib.h: RSX framebuffer, libaudio, libio pad.
+// Video is a CPU blit into the display buffer (no RSX shaders yet); audio is a thread that fills libaudio blocks.
+#include "raylib.h"
+#include <malloc.h>
+extern "C"
+{
+#include <pthread.h>
+}
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cerrno>
+#include <unistd.h>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include <atomic>
+#include <ppu-lv2.h>
+#include <sys/event_queue.h>
+#include <sysutil/sysutil.h>
+#include <sysutil/video.h>
+#include <rsx/rsx.h>
+#include <audio/audio.h>
+#include <io/pad.h>
+#include <sys/process.h>
+
+SYS_PROCESS_PARAM(1001, 0x100000); // 1 MB, the largest primary stack lv2 accepts; the game runs on its own 4 MB thread
+
+namespace
+{
+    // Straight to the console TTY (RPCS3 prints it): shows how far a launch got before any log file exists.
+    void beacon(const char *m) { write(1, m, std::strlen(m)); }
+    constexpr u32 kCmdSize = 0x10000;
+    constexpr u32 kHostSize = 1024 * 1024;
+
+    gcmContextData *g_ctx = nullptr;
+    u32 *g_fb[2] = {};
+    int g_back = 0;
+    bool g_firstFlip = true;
+    u32 g_w = 0, g_h = 0, g_pitch = 0;
+    bool g_windowReady = false;
+    std::atomic<bool> g_exit{false};
+
+    void sysCallback(u64 status, u64, void *)
+    {
+        if (status == SYSUTIL_EXIT_GAME)
+            g_exit = true;
+    }
+
+    void waitFlip()
+    {
+        while (gcmGetFlipStatus() != 0)
+            usleep(200);
+        gcmResetFlipStatus();
+    }
+
+    // ---- audio ----
+    bool g_audioReady = false;
+    u32 g_port = 0;
+    audioPortConfig g_acfg;
+    sys_event_queue_t g_aq;
+    pthread_t g_athread;
+    std::atomic<bool> g_aquit{false};
+    std::atomic<AudioCallback> g_acb{nullptr};
+    std::atomic<bool> g_aplay{false};
+
+    void *audioThread(void *)
+    {
+        const u32 n = static_cast<u32>(g_acfg.numBlocks);
+        volatile u32 *readIndex = reinterpret_cast<volatile u32 *>(static_cast<u64>(g_acfg.readIndex));
+        float *data = reinterpret_cast<float *>(static_cast<u64>(g_acfg.audioDataStart));
+        constexpr u32 kFrames = AUDIO_BLOCK_SAMPLES;
+        int16_t pcm[kFrames * 2];
+        u32 last = n - 1;
+        while (!g_aquit)
+        {
+            sys_event_t ev;
+            sysEventQueueReceive(g_aq, &ev, 20 * 1000);
+            const u32 target = (*readIndex + 3) % n;
+            while (last != target)
+            {
+                last = (last + 1) % n;
+                std::memset(pcm, 0, sizeof pcm);
+                AudioCallback cb = g_acb;
+                if (cb && g_aplay)
+                    cb(pcm, kFrames);
+                float *out = data + last * kFrames * 2;
+                for (u32 i = 0; i < kFrames * 2; ++i)
+                    out[i] = pcm[i] * (1.0f / 32768.0f);
+            }
+        }
+        return nullptr;
+    }
+
+    // ---- pad ----
+    bool g_padInit = false;
+    padData g_pad;
+    bool readPad()
+    {
+        if (!g_padInit)
+        {
+            ioPadInit(7);
+            g_padInit = true;
+        }
+        padInfo info;
+        if (ioPadGetInfo(&info) != 0 || !info.status[0])
+            return false;
+        return ioPadGetData(0, &g_pad) == 0 && g_pad.len > 0;
+    }
+}
+
+// newlib on the PS3 has no symlinks; the runtime only asks (std::filesystem).
+extern "C"
+{
+    int symlink(const char *, const char *) { errno = ENOSYS; return -1; }
+    ssize_t readlink(const char *, char *, size_t) { errno = ENOSYS; return -1; }
+    long pathconf(const char *, int) { errno = ENOSYS; return -1; }
+    int fchmod(int, mode_t) { errno = ENOSYS; return -1; }
+}
+
+// The runtime reads its options from the environment, which a PS3 launch cannot set. Same value the desktop runs have used:
+// an unimplemented kernel stub returns instead of stopping the game.
+namespace
+{
+    struct DefaultEnv
+    {
+        DefaultEnv()
+        {
+            beacon("[ps3] static init\n");
+            setenv("PS2X_STUB_CONTINUE", "1", 0);
+            // A launch from the XMB has no console: keep what the runtime prints, unbuffered so a crash loses nothing.
+            if (std::freopen("/dev_hdd0/game/SH2PS3000/USRDIR/sh2.log", "w", stdout))
+                setvbuf(stdout, nullptr, _IONBF, 0);
+            if (std::freopen("/dev_hdd0/game/SH2PS3000/USRDIR/sh2.err.log", "w", stderr))
+                setvbuf(stderr, nullptr, _IONBF, 0);
+        }
+    } g_defaultEnv __attribute__((init_priority(120))); // before the other files' static constructors
+}
+
+void SetConfigFlags(unsigned) {}
+void SetTargetFPS(int) {} // vsync paces the flip
+
+void InitWindow(int, int, const char *)
+{
+    beacon("[ps3] InitWindow\n");
+    void *host = memalign(1024 * 1024, kHostSize);
+    rsxInit(&g_ctx, kCmdSize, kHostSize, host);
+    videoState state;
+    videoGetState(0, 0, &state);
+    // Testing: 720x480 (the PS2's NTSC line count), if the display takes it; otherwise whatever mode is set.
+    u8 mode = state.displayMode.resolution;
+    u8 aspect = state.displayMode.aspect;
+    if (videoGetResolutionAvailability(VIDEO_PRIMARY, VIDEO_RESOLUTION_480, VIDEO_ASPECT_4_3, 0) == 1)
+    {
+        mode = VIDEO_RESOLUTION_480;
+        aspect = VIDEO_ASPECT_4_3;
+    }
+    videoResolution res;
+    videoGetResolution(mode, &res);
+    videoConfiguration vc{};
+    vc.resolution = mode;
+    vc.format = VIDEO_BUFFER_FORMAT_XRGB;
+    vc.pitch = res.width * 4;
+    vc.aspect = aspect;
+    videoConfigure(0, &vc, nullptr, 0);
+    gcmSetFlipMode(GCM_FLIP_VSYNC);
+    g_w = res.width;
+    g_h = res.height;
+    g_pitch = res.width * 4;
+    for (int i = 0; i < 2; ++i)
+    {
+        g_fb[i] = static_cast<u32 *>(rsxMemalign(64, g_pitch * g_h));
+        u32 off = 0;
+        gcmAddressToOffset(g_fb[i], &off);
+        gcmSetDisplayBuffer(i, off, g_pitch, g_w, g_h);
+        std::memset(g_fb[i], 0, g_pitch * g_h);
+    }
+    gcmResetFlipStatus();
+    sysUtilRegisterCallback(0, sysCallback, nullptr);
+    g_windowReady = true;
+}
+
+void CloseWindow() { g_windowReady = false; }
+bool IsWindowReady() { return g_windowReady; }
+bool WindowShouldClose() { return g_exit; }
+int GetScreenWidth() { return static_cast<int>(g_w); }
+int GetScreenHeight() { return static_cast<int>(g_h); }
+
+void BeginDrawing() { sysUtilCheckCallback(); }
+void ClearBackground(Color) { std::memset(g_fb[g_back], 0, g_pitch * g_h); }
+
+void EndDrawing()
+{
+    if (g_firstFlip)
+        gcmResetFlipStatus();
+    else
+        waitFlip();
+    g_firstFlip = false;
+    gcmSetFlip(g_ctx, g_back);
+    rsxFlushBuffer(g_ctx);
+    gcmSetWaitFlip(g_ctx);
+    g_back ^= 1;
+}
+
+Image GenImageColor(int width, int height, Color)
+{
+    return Image{std::calloc(static_cast<size_t>(width) * height, 4), width, height, 1, 7};
+}
+void UnloadImage(Image image) { std::free(image.data); }
+
+Texture2D LoadTextureFromImage(Image image)
+{
+    const size_t bytes = static_cast<size_t>(image.width) * image.height * 4;
+    void *copy = std::malloc(bytes);
+    std::memcpy(copy, image.data, bytes);
+    return Texture2D{static_cast<unsigned>(reinterpret_cast<uintptr_t>(copy)), image.width, image.height, 1, 7};
+}
+void UpdateTexture(Texture2D t, const void *pixels)
+{
+    std::memcpy(reinterpret_cast<void *>(static_cast<uintptr_t>(t.id)), pixels, static_cast<size_t>(t.width) * t.height * 4);
+}
+void UnloadTexture(Texture2D t) { std::free(reinterpret_cast<void *>(static_cast<uintptr_t>(t.id))); }
+
+// Nearest-neighbour scaled copy of the R8G8B8A8 texture into the back buffer (XRGB words).
+void DrawTexturePro(Texture2D t, Rectangle s, Rectangle d, Vector2, float, Color)
+{
+    const u32 *src = reinterpret_cast<const u32 *>(static_cast<uintptr_t>(t.id));
+    const int dw = static_cast<int>(d.width), dh = static_cast<int>(d.height);
+    const int dx0 = static_cast<int>(d.x), dy0 = static_cast<int>(d.y);
+    if (dw <= 0 || dh <= 0)
+        return;
+    static std::vector<u32> line;
+    static std::vector<int> xmap;
+    line.resize(dw);
+    xmap.resize(dw);
+    for (int x = 0; x < dw; ++x)
+        xmap[x] = static_cast<int>(s.x) + static_cast<int>((static_cast<long long>(x) * static_cast<int>(s.width)) / dw);
+    u32 *fb = g_fb[g_back];
+    int lastSy = -1;
+    for (int y = 0; y < dh; ++y)
+    {
+        const int dy = dy0 + y;
+        if (dy < 0 || dy >= static_cast<int>(g_h))
+            continue;
+        const int sy = static_cast<int>(s.y) + static_cast<int>((static_cast<long long>(y) * static_cast<int>(s.height)) / dh);
+        if (sy != lastSy)
+        {
+            const u32 *row = src + static_cast<size_t>(sy) * t.width;
+            for (int x = 0; x < dw; ++x)
+                line[x] = row[xmap[x]] >> 8; // bytes R,G,B,A in memory -> big-endian word 0xRRGGBBAA -> 0x00RRGGBB
+            lastSy = sy;
+        }
+        std::memcpy(fb + static_cast<size_t>(dy) * (g_pitch / 4) + dx0, line.data(), static_cast<size_t>(dw) * 4);
+    }
+}
+
+void InitAudioDevice()
+{
+    if (audioInit() != 0)
+        return;
+    audioPortParam p{};
+    p.numChannels = AUDIO_PORT_2CH;
+    p.numBlocks = AUDIO_BLOCK_8;
+    if (audioPortOpen(&p, &g_port) != 0)
+        return;
+    audioGetPortConfig(g_port, &g_acfg);
+    sys_ipc_key_t key;
+    audioCreateNotifyEventQueue(&g_aq, &key);
+    audioSetNotifyEventQueue(key);
+    audioPortStart(g_port);
+    pthread_create(&g_athread, nullptr, audioThread, nullptr);
+    g_audioReady = true;
+}
+void CloseAudioDevice()
+{
+    if (!g_audioReady)
+        return;
+    g_aquit = true;
+    pthread_join(g_athread, nullptr);
+    audioPortStop(g_port);
+    audioPortClose(g_port);
+    audioQuit();
+    g_audioReady = false;
+}
+bool IsAudioDeviceReady() { return g_audioReady; }
+AudioStream LoadAudioStream(unsigned r, unsigned bits, unsigned ch) { return AudioStream{nullptr, nullptr, r, bits, ch}; }
+bool IsAudioStreamValid(AudioStream s) { return s.sampleRate == 48000 && s.sampleSize == 16 && s.channels == 2; } // the port is fixed at 48 kHz stereo
+void SetAudioStreamCallback(AudioStream, AudioCallback cb) { g_acb = cb; }
+void PlayAudioStream(AudioStream) { g_aplay = true; }
+void StopAudioStream(AudioStream) { g_aplay = false; }
+void UnloadAudioStream(AudioStream) { g_acb = nullptr; }
+
+Wave LoadWaveFromMemory(const char *, const unsigned char *, int) { return Wave{}; }
+Sound LoadSoundFromWave(Wave) { return Sound{}; }
+void UnloadWave(Wave) {}
+void UnloadSound(Sound) {}
+void PlaySound(Sound) {}
+void StopSound(Sound) {}
+bool IsSoundPlaying(Sound) { return false; }
+void SetSoundPitch(Sound, float) {}
+void SetSoundVolume(Sound, float) {}
+
+bool IsKeyDown(int) { return false; }
+bool IsKeyPressed(int) { return false; }
+bool IsGamepadAvailable(int pad)
+{
+    if (pad != 0)
+        return false;
+    padInfo info;
+    if (!g_padInit)
+    {
+        ioPadInit(7);
+        g_padInit = true;
+    }
+    return ioPadGetInfo(&info) == 0 && info.status[0];
+}
+bool IsGamepadButtonDown(int pad, int b)
+{
+    if (pad != 0 || !readPad())
+        return false;
+    switch (b)
+    {
+    case GAMEPAD_BUTTON_LEFT_FACE_UP: return g_pad.BTN_UP;
+    case GAMEPAD_BUTTON_LEFT_FACE_RIGHT: return g_pad.BTN_RIGHT;
+    case GAMEPAD_BUTTON_LEFT_FACE_DOWN: return g_pad.BTN_DOWN;
+    case GAMEPAD_BUTTON_LEFT_FACE_LEFT: return g_pad.BTN_LEFT;
+    case GAMEPAD_BUTTON_RIGHT_FACE_UP: return g_pad.BTN_TRIANGLE;
+    case GAMEPAD_BUTTON_RIGHT_FACE_RIGHT: return g_pad.BTN_CIRCLE;
+    case GAMEPAD_BUTTON_RIGHT_FACE_DOWN: return g_pad.BTN_CROSS;
+    case GAMEPAD_BUTTON_RIGHT_FACE_LEFT: return g_pad.BTN_SQUARE;
+    case GAMEPAD_BUTTON_LEFT_TRIGGER_1: return g_pad.BTN_L1;
+    case GAMEPAD_BUTTON_LEFT_TRIGGER_2: return g_pad.BTN_L2;
+    case GAMEPAD_BUTTON_RIGHT_TRIGGER_1: return g_pad.BTN_R1;
+    case GAMEPAD_BUTTON_RIGHT_TRIGGER_2: return g_pad.BTN_R2;
+    case GAMEPAD_BUTTON_MIDDLE_LEFT: return g_pad.BTN_SELECT;
+    case GAMEPAD_BUTTON_MIDDLE_RIGHT: return g_pad.BTN_START;
+    case GAMEPAD_BUTTON_LEFT_THUMB: return g_pad.BTN_L3;
+    case GAMEPAD_BUTTON_RIGHT_THUMB: return g_pad.BTN_R3;
+    }
+    return false;
+}
+float GetGamepadAxisMovement(int pad, int axis)
+{
+    if (pad != 0 || !readPad())
+        return 0.0f;
+    unsigned v = 128;
+    switch (axis)
+    {
+    case GAMEPAD_AXIS_LEFT_X: v = g_pad.ANA_L_H; break;
+    case GAMEPAD_AXIS_LEFT_Y: v = g_pad.ANA_L_V; break;
+    case GAMEPAD_AXIS_RIGHT_X: v = g_pad.ANA_R_H; break;
+    case GAMEPAD_AXIS_RIGHT_Y: v = g_pad.ANA_R_V; break;
+    case GAMEPAD_AXIS_LEFT_TRIGGER: return g_pad.PRE_L2 / 255.0f * 2.0f - 1.0f;
+    case GAMEPAD_AXIS_RIGHT_TRIGGER: return g_pad.PRE_R2 / 255.0f * 2.0f - 1.0f;
+    }
+    return (static_cast<float>(v) - 128.0f) / 128.0f;
+}
+
+#include <sys/time.h>
+// PSL1GHT's times() never fills in struct tms, so newlib's clock() returns stack garbage, and libpthread measures
+// every timeout with clock(): timed waits never expire. It expects microseconds.
+extern "C" clock_t clock()
+{
+    timeval tv;
+    gettimeofday(&tv, nullptr);
+    return static_cast<clock_t>(tv.tv_sec) * 1000000 + tv.tv_usec;
+}
+
+#include <sys/sem.h>
+// PSL1GHT passes a timeout of 0 ("poll", which libpthread uses to clean up after a timed-out wait) to lv2, where 0
+// means wait forever. Linked with -Wl,--wrap=pte_osSemaphorePend.
+extern "C" int __real_pte_osSemaphorePend(sys_sem_t sem, unsigned int *timeoutMs);
+extern "C" int __wrap_pte_osSemaphorePend(sys_sem_t sem, unsigned int *timeoutMs)
+{
+    if (timeoutMs && *timeoutMs == 0)
+        return sysSemTryWait(sem) == 0 ? 0 : 3; // PTE_OS_OK : PTE_OS_TIMEOUT
+    return __real_pte_osSemaphorePend(sem, timeoutMs);
+}

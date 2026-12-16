@@ -2,6 +2,8 @@
 #define PS2_VU1_H
 
 #include <array>
+#include <bit>
+#include "ps2_endian.h"
 #include <cstdint>
 #include <cstring>
 
@@ -253,7 +255,7 @@ private:
     static float normalizeOperand(float value)
     {
         uint32_t bits = 0;
-        std::memcpy(&bits, &value, sizeof(bits));
+        bits = std::bit_cast<uint32_t>(value);
         const uint32_t exponent = (bits >> 23) & 0xFFu;
         if (exponent == 0u)
         {
@@ -263,7 +265,7 @@ private:
         {
             bits = (bits & 0x80000000u) | 0x7F7FFFFFu;
         }
-        std::memcpy(&value, &bits, sizeof(value));
+        value = std::bit_cast<float>(bits);
         return value;
     }
     float normalizeResult(float value, uint32_t &laneFlags) const;

@@ -1,4 +1,6 @@
 #include "runtime/ps2_vu1.h"
+#include <bit>
+#include "ps2_endian.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
@@ -92,7 +94,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
         if (addr + 16 <= dataSize)
         {
             float tmp[4];
-            std::memcpy(tmp, vuData + addr, 16);
+            Ps2LoadArr<float>(tmp, vuData + addr, 4);
             applyDest(m_state.vf[it], tmp, dest);
         }
         return;
@@ -133,7 +135,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
             else
                 comp = 3;
             uint32_t v;
-            std::memcpy(&v, vuData + addr + comp * 4, 4);
+            v = Ps2LoadLE<uint32_t>(vuData + addr + comp * 4);
             if (it != 0)
                 m_state.vi[it] = (int32_t)(int16_t)(v & 0xFFFF);
         }
@@ -447,7 +449,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
                 if (addr + 16 <= dataSize)
                 {
                     float tmp[4];
-                    std::memcpy(tmp, vuData + addr, 16);
+                    Ps2LoadArr<float>(tmp, vuData + addr, 4);
                     applyDest(m_state.vf[vfT], tmp, dest);
                 }
                 if (viS != 0)
@@ -477,7 +479,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
                 if (addr + 16 <= dataSize)
                 {
                     float tmp[4];
-                    std::memcpy(tmp, vuData + addr, 16);
+                    Ps2LoadArr<float>(tmp, vuData + addr, 4);
                     applyDest(m_state.vf[vfT], tmp, dest);
                 }
                 return;
@@ -591,7 +593,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
                     else
                         comp = 3;
                     uint32_t v;
-                    std::memcpy(&v, vuData + addr + comp * 4, 4);
+                    v = Ps2LoadLE<uint32_t>(vuData + addr + comp * 4);
                     if (viT != 0)
                         m_state.vi[viT] = (int32_t)(int16_t)(v & 0xFFFF);
                 }
@@ -617,7 +619,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
                 m_state.r = ((m_state.r << 1) ^ x ^ y) & 0x007FFFFFu;
                 m_state.r |= 0x3F800000u;
                 float value = 0.0f;
-                std::memcpy(&value, &m_state.r, sizeof(value));
+                value = std::bit_cast<float>(m_state.r);
                 const float result[4] = {value, value, value, value};
                 applyDest(m_state.vf[vfT], result, dest);
                 return;
@@ -625,7 +627,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
             case 0x41: // RGET
             {
                 float value = 0.0f;
-                std::memcpy(&value, &m_state.r, sizeof(value));
+                value = std::bit_cast<float>(m_state.r);
                 const float result[4] = {value, value, value, value};
                 applyDest(m_state.vf[vfT], result, dest);
                 return;
@@ -634,7 +636,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
             {
                 const uint32_t component = (instr >> 21) & 3u;
                 uint32_t bits = 0u;
-                std::memcpy(&bits, &m_state.vf[vfS][component], sizeof(bits));
+                bits = std::bit_cast<uint32_t>(m_state.vf[vfS][component]);
                 m_state.r = 0x3F800000u | (bits & 0x007FFFFFu);
                 return;
             }
@@ -642,7 +644,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
             {
                 const uint32_t component = (instr >> 21) & 3u;
                 uint32_t bits = 0u;
-                std::memcpy(&bits, &m_state.vf[vfS][component], sizeof(bits));
+                bits = std::bit_cast<uint32_t>(m_state.vf[vfS][component]);
                 m_state.r = 0x3F800000u | ((m_state.r ^ bits) & 0x007FFFFFu);
                 return;
             }

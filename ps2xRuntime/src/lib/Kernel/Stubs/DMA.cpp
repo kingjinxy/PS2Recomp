@@ -1,3 +1,4 @@
+#include "ps2_endian.h"
 #include "Common.h"
 #include "DMA.h"
 
@@ -18,6 +19,15 @@ namespace ps2_stubs
         };
 
         static_assert(sizeof(SceDmaEnv) == 0x14, "sceDmaEnv must match the guest ABI");
+
+        // The four byte fields have no order; the four words follow.
+        inline void swapDmaEnvWords(SceDmaEnv &e)
+        {
+            Ps2SwapWords<uint32_t>(e.pcr);
+            Ps2SwapWords<uint32_t>(e.sqwc);
+            Ps2SwapWords<uint32_t>(e.rbor);
+            Ps2SwapWords<uint32_t>(e.rbsr);
+        }
 
         constexpr uint32_t DMA_REG_CTRL = 0x1000E000u;
         constexpr uint32_t DMA_REG_PCR = 0x1000E020u;
@@ -62,7 +72,9 @@ namespace ps2_stubs
         if (uint8_t *dst = getMemPtr(rdram, envAddr))
         {
             std::lock_guard<std::mutex> lock(g_dmaEnvMutex);
-            std::memcpy(dst, &g_dmaCurrentEnv, sizeof(g_dmaCurrentEnv));
+            SceDmaEnv out = g_dmaCurrentEnv;
+            swapDmaEnvWords(out);
+            std::memcpy(dst, &out, sizeof(out));
         }
         setReturnU32(ctx, envAddr);
     }
@@ -89,6 +101,7 @@ namespace ps2_stubs
 
         SceDmaEnv env{};
         std::memcpy(&env, src, sizeof(env));
+        swapDmaEnvWords(env);
 
         if (env.sts >= kStsTable.size())
         {

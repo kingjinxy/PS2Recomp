@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "SIF.h"
 #include "../Syscalls/RPC.h"
 #include "../../ps2_iop_transport.h"
@@ -442,9 +443,9 @@ namespace ps2_stubs
         // SifRpcReceiveData_t keeps src/dest/size at offsets 0x10/0x14/0x18.
         if (uint8_t *rd = getMemPtr(rdram, rdAddr))
         {
-            std::memcpy(rd + 0x10u, &srcAddr, sizeof(srcAddr));
-            std::memcpy(rd + 0x14u, &dstAddr, sizeof(dstAddr));
-            std::memcpy(rd + 0x18u, &size, sizeof(size));
+            Ps2StoreLE(rd + 0x10u, srcAddr);
+            Ps2StoreLE(rd + 0x14u, dstAddr);
+            Ps2StoreLE(rd + 0x18u, size);
         }
 
         if (runtime)
@@ -686,7 +687,7 @@ namespace ps2_stubs
             }
 
             Ps2SifDmaTransfer xfer{};
-            std::memcpy(&xfer, entry, sizeof(xfer));
+            Ps2LoadWords<uint32_t>(xfer, entry);
             if (xfer.size <= 0)
             {
                 continue;

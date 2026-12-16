@@ -1,4 +1,6 @@
 #include "runtime/ps2_vu1.h"
+#include <bit>
+#include "ps2_endian.h"
 #include "ps2_vu1_detail.h"
 #include "ps2_vu_float.h"
 
@@ -386,16 +388,16 @@ void VU1Interpreter::execUpper(uint32_t instr)
         case 0x1F: // CLIP
         {
             uint32_t wBits = 0u;
-            std::memcpy(&wBits, &m_state.vf[ft][3], sizeof(wBits));
+            wBits = std::bit_cast<uint32_t>(m_state.vf[ft][3]);
             const int32_t limit = (wBits & 0x7F800000u) != 0u ? static_cast<int32_t>(wBits & 0x7FFFFFFFu) : 0x007FFFFF;
 
             const auto exceedsClipPlane = [limit](float value, uint32_t signMask)
             {
                 uint32_t bits = 0u;
-                std::memcpy(&bits, &value, sizeof(bits));
+                bits = std::bit_cast<uint32_t>(value);
                 bits ^= signMask;
                 int32_t orderedBits = 0;
-                std::memcpy(&orderedBits, &bits, sizeof(orderedBits));
+                orderedBits = std::bit_cast<int32_t>(bits);
                 return orderedBits > limit;
             };
 

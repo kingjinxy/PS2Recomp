@@ -233,13 +233,14 @@ namespace
                 return false;
             }
 
+            Ps2ProgramHeaderFromLE(ph);
             if (ph.type == kElfPtMipsRegInfo && ph.filesz >= sizeof(regInfo))
             {
                 if (!readFileBlockAt(file, ph.offset, regInfo, sizeof(regInfo)))
                 {
                     return false;
                 }
-                std::memcpy(&gpOut, regInfo + 20u, sizeof(gpOut));
+                gpOut = Ps2LoadLE<std::remove_cvref_t<decltype(gpOut)>>(regInfo + 20u);
                 return true;
             }
         }
@@ -253,13 +254,14 @@ namespace
                 return false;
             }
 
+            PS2_FROM_LE(sh.type); PS2_FROM_LE(sh.offset); PS2_FROM_LE(sh.size);
             if (sh.type == kElfShtMipsRegInfo && sh.size >= sizeof(regInfo))
             {
                 if (!readFileBlockAt(file, sh.offset, regInfo, sizeof(regInfo)))
                 {
                     return false;
                 }
-                std::memcpy(&gpOut, regInfo + 20u, sizeof(gpOut));
+                gpOut = Ps2LoadLE<std::remove_cvref_t<decltype(gpOut)>>(regInfo + 20u);
                 return true;
             }
         }
@@ -294,6 +296,7 @@ namespace
             return false;
         }
 
+        Ps2ElfHeaderFromLE(header);
         if (header.magic != kElfMagic || header.machine != kElfMachineMips || header.type != kElfTypeExec)
         {
             errorOut = "not a MIPS executable ELF";
@@ -320,6 +323,7 @@ namespace
                 return false;
             }
 
+            Ps2ProgramHeaderFromLE(ph);
             if (ph.type != kElfPtLoad || ph.memsz == 0u)
             {
                 continue;
@@ -452,7 +456,7 @@ namespace
             {
                 return -1;
             }
-            std::memcpy(guestExec, &execData, sizeof(execData));
+            Ps2StoreWords<uint32_t>(guestExec, execData);
         }
 
         static uint32_t successLogs = 0;

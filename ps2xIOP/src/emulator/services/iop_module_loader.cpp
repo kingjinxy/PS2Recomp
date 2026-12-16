@@ -1,6 +1,7 @@
 #include "iop_module_loader.h"
 
 #include "../core/iop_memory.h"
+#include "../iop_endian.h"
 #include "ps2x/iop/iop_subsystem.h"
 
 #include <algorithm>
@@ -110,6 +111,25 @@ namespace ps2x::iop::detail
         static_assert(sizeof(Elf32Shdr) == 40);
         static_assert(sizeof(Elf32Sym) == 16);
 
+#define LE(x) ((x) = loadLE<decltype(x)>(&(x)))
+        void fromLE(Elf32Ehdr &h)
+        {
+            LE(h.type); LE(h.machine); LE(h.version); LE(h.entry); LE(h.phoff); LE(h.shoff); LE(h.flags);
+            LE(h.ehsize); LE(h.phentsize); LE(h.phnum); LE(h.shentsize); LE(h.shnum); LE(h.shstrndx);
+        }
+        void fromLE(Elf32Phdr &p)
+        {
+            LE(p.type); LE(p.offset); LE(p.vaddr); LE(p.paddr); LE(p.filesz); LE(p.memsz); LE(p.flags); LE(p.align);
+        }
+        void fromLE(Elf32Shdr &h)
+        {
+            LE(h.name); LE(h.type); LE(h.flags); LE(h.addr); LE(h.offset); LE(h.size); LE(h.link); LE(h.info); LE(h.addralign); LE(h.entsize);
+        }
+        void fromLE(Elf32Sym &y) { LE(y.name); LE(y.value); LE(y.size); LE(y.shndx); }
+        void fromLE(Elf32Rel &r) { LE(r.offset); LE(r.info); }
+        void fromLE(Elf32Rela &r) { LE(r.offset); LE(r.info); LE(r.addend); }
+#undef LE
+
         struct PendingHi16
         {
             uint32_t address = 0;
@@ -177,6 +197,7 @@ namespace ps2x::iop::detail
                         for (size_t i = 0; i < count; ++i)
                         {
                             std::memcpy(&symbolStorage[i], image.data() + symsec.offset + i * symsec.entsize, sizeof(Elf32Sym));
+                            fromLE(symbolStorage[i]);
                         }
                         symbols = symbolStorage;
                     }
@@ -197,6 +218,7 @@ namespace ps2x::iop::detail
                     {
                         Elf32Rela relocation{};
                         std::memcpy(&relocation, image.data() + relsec.offset + offset, sizeof(relocation));
+                        fromLE(relocation);
                         relocationOffset = relocation.offset;
                         relocationInfo = relocation.info;
                         explicitAddend = relocation.addend;
@@ -205,6 +227,7 @@ namespace ps2x::iop::detail
                     {
                         Elf32Rel relocation{};
                         std::memcpy(&relocation, image.data() + relsec.offset + offset, sizeof(relocation));
+                        fromLE(relocation);
                         relocationOffset = relocation.offset;
                         relocationInfo = relocation.info;
                     }
@@ -345,6 +368,7 @@ namespace ps2x::iop::detail
                 Elf32Shdr section{};
                 const size_t offset = static_cast<size_t>(header.shoff) + static_cast<size_t>(i) * header.shentsize;
                 std::memcpy(&section, bytes.data() + offset, sizeof(section));
+                fromLE(section);
                 if (section.type != SHT_NOBITS)
                 {
                     required = std::max<uint64_t>(required, static_cast<uint64_t>(section.offset) + section.size);
@@ -358,6 +382,7 @@ namespace ps2x::iop::detail
                 Elf32Phdr program{};
                 const size_t offset = static_cast<size_t>(header.phoff) + static_cast<size_t>(i) * header.phentsize;
                 std::memcpy(&program, bytes.data() + offset, sizeof(program));
+                fromLE(program);
                 required = std::max<uint64_t>(required, static_cast<uint64_t>(program.offset) + program.filesz);
             }
         }
@@ -390,6 +415,7 @@ namespace ps2x::iop::detail
 
         Elf32Ehdr header{};
         std::memcpy(&header, image.data(), sizeof(header));
+        fromLE(header);
         if (!validElfHeader(header))
         {
             result.error = IopImageLoadError::InvalidElf;
@@ -407,6 +433,7 @@ namespace ps2x::iop::detail
             {
                 Elf32Phdr program{};
                 std::memcpy(&program, image.data() + header.phoff + static_cast<size_t>(i) * header.phentsize, sizeof(program));
+                fromLE(program);
                 programHeaders.push_back(program);
                 if (program.type == PT_LOAD && program.memsz != 0u)
                 {
@@ -425,6 +452,7 @@ namespace ps2x::iop::detail
             {
                 Elf32Shdr section{};
                 std::memcpy(&section, image.data() + header.shoff + static_cast<size_t>(i) * header.shentsize, sizeof(section));
+                fromLE(section);
                 sectionHeaders.push_back(section);
                 if (!hasLoad && (section.flags & SHF_ALLOC) != 0u && section.size != 0u)
                 {
@@ -544,8 +572,8 @@ namespace ps2x::iop::detail
             {
                 uint32_t entry = 0u;
                 uint32_t gp = 0u;
-                std::memcpy(&entry, image.data() + program.offset + 4u, sizeof(entry));
-                std::memcpy(&gp, image.data() + program.offset + 8u, sizeof(gp));
+                entry = loadLE<uint32_t>(image.data() + program.offset + 4u);
+                gp = loadLE<uint32_t>(image.data() + program.offset + 8u);
                 result.entry = static_cast<uint32_t>(static_cast<int64_t>(entry) + delta);
                 result.gp = gp != 0u
                                 ? static_cast<uint32_t>(static_cast<int64_t>(gp) + delta)
@@ -560,7 +588,7 @@ namespace ps2x::iop::detail
             if (program.type == PT_MIPS_REGINFO && program.filesz >= 24u && checkedRange(image.size(), program.offset, 24u))
             {
                 uint32_t gp = 0u;
-                std::memcpy(&gp, image.data() + program.offset + 20u, sizeof(gp));
+                gp = loadLE<uint32_t>(image.data() + program.offset + 20u);
                 result.gp = gp != 0u
                                 ? static_cast<uint32_t>(static_cast<int64_t>(gp) + delta)
                                 : 0u;
@@ -574,7 +602,7 @@ namespace ps2x::iop::detail
                 if (section.type == SHT_MIPS_REGINFO && section.size >= 24u && checkedRange(image.size(), section.offset, 24u))
                 {
                     uint32_t gp = 0u;
-                    std::memcpy(&gp, image.data() + section.offset + 20u, sizeof(gp));
+                    gp = loadLE<uint32_t>(image.data() + section.offset + 20u);
                     result.gp = gp != 0u
                                     ? static_cast<uint32_t>(static_cast<int64_t>(gp) + delta)
                                     : 0u;
@@ -613,7 +641,7 @@ namespace ps2x::iop::detail
         for (uint32_t i = 0; i < argc; ++i)
         {
             const uint32_t pointer = base + static_cast<uint32_t>(block.size());
-            std::memcpy(block.data() + i * 4u, &pointer, sizeof(pointer));
+            storeLE(block.data() + i * 4u, pointer);
             block.insert(block.end(), strings[i].begin(), strings[i].end());
             block.push_back(0u);
         }

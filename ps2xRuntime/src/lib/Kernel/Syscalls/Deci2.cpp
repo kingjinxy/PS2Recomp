@@ -1,4 +1,5 @@
 #include "System.h"
+#include "ps2_endian.h"
 #include "Common.h"
 #include "ps2_runtime.h"
 
@@ -28,7 +29,7 @@ namespace
             return false;
         }
 
-        std::memcpy(&value, ptr, sizeof(value));
+        value = Ps2LoadLE<std::remove_cvref_t<decltype(value)>>(ptr);
         return true;
     }
 

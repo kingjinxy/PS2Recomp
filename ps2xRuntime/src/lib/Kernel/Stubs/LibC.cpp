@@ -1,4 +1,6 @@
 #include "Common.h"
+#include <bit>
+#include "ps2_endian.h"
 #include "LibC.h"
 #include "ps2_log.h"
 
@@ -991,11 +993,11 @@ namespace ps2_stubs
         const float y1 = 0.0f;
 
         const uint32_t yOutAddr = getRegU32(ctx, 4);
-        if (float *yOut0 = reinterpret_cast<float *>(getMemPtr(rdram, yOutAddr)); yOut0)
+        if (Ps2LePtr<float> yOut0(getMemPtr(rdram, yOutAddr)); yOut0)
         {
             *yOut0 = y0;
         }
-        if (float *yOut1 = reinterpret_cast<float *>(getMemPtr(rdram, yOutAddr + 4)); yOut1)
+        if (Ps2LePtr<float> yOut1(getMemPtr(rdram, yOutAddr + 4)); yOut1)
         {
             *yOut1 = y1;
         }
@@ -1075,7 +1077,7 @@ namespace ps2_stubs
         if (in == 0.0f)
         {
             uint32_t raw = getRegU32(ctx, 4);
-            std::memcpy(&in, &raw, sizeof(in));
+            in = std::bit_cast<float>(raw);
         }
         const float out = std::atan(in);
         if (ctx)
@@ -1084,7 +1086,7 @@ namespace ps2_stubs
         }
 
         uint32_t outRaw = 0u;
-        std::memcpy(&outRaw, &out, sizeof(outRaw));
+        outRaw = std::bit_cast<uint32_t>(out);
         setReturnU32(ctx, outRaw);
     }
 

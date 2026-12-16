@@ -1,4 +1,5 @@
 #include "iop_rpc.h"
+#include "../iop_endian.h"
 
 #include "../core/iop_cpu.h"
 #include "../core/iop_kernel.h"
@@ -193,9 +194,9 @@ namespace ps2x::iop::detail
             }
 
             const uint32_t sizeWord = packetSize | (extraSize << 8u);
-            std::memcpy(packet.data() + 0u, &sizeWord, sizeof(sizeWord));
-            std::memcpy(packet.data() + 4u, &extraDestination, sizeof(extraDestination));
-            std::memcpy(packet.data() + 8u, &commandId, sizeof(commandId));
+            storeLE(packet.data() + 0u, sizeWord);
+            storeLE(packet.data() + 4u, extraDestination);
+            storeLE(packet.data() + 8u, commandId);
 
             if (!m_host.sendSifCommand(commandId, packet.data(), packetSize))
             {

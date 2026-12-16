@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2_endian.h"
 #include "FileIO.h"
 
 namespace ps2_stubs
@@ -92,7 +93,7 @@ namespace ps2_stubs
             }
 
             const uint32_t ready = 0u;
-            std::memcpy(argPtr, &ready, sizeof(ready));
+            Ps2StoreLE(argPtr, ready);
         }
 
         setReturnS32(ctx, 0);

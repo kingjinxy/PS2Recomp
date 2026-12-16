@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <bit>
+#include "ps2_endian.h"
 #include <cctype>
 
 namespace
@@ -527,8 +529,8 @@ namespace
         }
 
         std::array<uint8_t, 32> packed{};
-        std::memcpy(packed.data() + 0, &entry.baseLbn, sizeof(entry.baseLbn));
-        std::memcpy(packed.data() + 4, &entry.sizeBytes, sizeof(entry.sizeBytes));
+        Ps2StoreLE(packed.data() + 0, entry.baseLbn);
+        Ps2StoreLE(packed.data() + 4, entry.sizeBytes);
 
         std::filesystem::path leafPath(normalizeCdPathNoPrefix(ps2Path));
         std::string leaf = leafPath.filename().string();
@@ -609,7 +611,7 @@ namespace
         {
             return false;
         }
-        std::memcpy(&outWord, ptr, sizeof(outWord));
+        outWord = Ps2LoadLE<std::remove_cvref_t<decltype(outWord)>>(ptr);
         return true;
     }
 
@@ -1159,7 +1161,7 @@ namespace
             {
                 const uint64_t bits = nextU64();
                 double value = 0.0;
-                std::memcpy(&value, &bits, sizeof(value));
+                value = std::bit_cast<double>(bits);
                 if (length == LengthMod::BigL)
                 {
                     if (!appendFormatted(buildHostSpec(spec, "L"), static_cast<long double>(value)))
@@ -1291,7 +1293,7 @@ namespace
         }
 
         uint64_t tag = 0;
-        std::memcpy(&tag, ptr, sizeof(tag));
+        tag = Ps2LoadLE<uint64_t>(ptr);
         out.valid = true;
         out.qwc = static_cast<uint32_t>(tag & 0xFFFFu);
         out.id = static_cast<uint32_t>((tag >> 28) & 0x7u);
@@ -1415,11 +1417,11 @@ namespace
                     if (const uint8_t *tagPtr = getConstMemPtr(rdram, tadr))
                     {
                         uint64_t tagLo = 0u;
-                        std::memcpy(&tagLo, tagPtr, sizeof(tagLo));
+                        tagLo = Ps2LoadLE<uint64_t>(tagPtr);
                         uint32_t w2 = 0u;
                         uint32_t w3 = 0u;
-                        std::memcpy(&w2, tagPtr + 8u, sizeof(w2));
-                        std::memcpy(&w3, tagPtr + 12u, sizeof(w3));
+                        w2 = Ps2LoadLE<uint32_t>(tagPtr + 8u);
+                        w3 = Ps2LoadLE<uint32_t>(tagPtr + 12u);
                         RUNTIME_LOG("[sceDmaSend:head] ch=0x" << std::hex << channelBase
                                                               << " tagQwc=0x" << static_cast<uint32_t>(tagLo & 0xFFFFu)
                                                               << " id=0x" << static_cast<uint32_t>((tagLo >> 28u) & 0x7u)
@@ -1724,7 +1726,7 @@ namespace
         if (!ptr)
             return 0;
         uint32_t value = 0;
-        std::memcpy(&value, ptr, sizeof(value));
+        value = Ps2LoadLE<uint32_t>(ptr);
         return value;
     }
 
@@ -1845,9 +1847,9 @@ namespace
         uint64_t bitbltbuf = 0u;
         uint64_t trxpos = 0u;
         uint64_t trxreg = 0u;
-        std::memcpy(&bitbltbuf, ptr + 0x10u, sizeof(bitbltbuf));
-        std::memcpy(&trxpos, ptr + 0x20u, sizeof(trxpos));
-        std::memcpy(&trxreg, ptr + 0x30u, sizeof(trxreg));
+        bitbltbuf = Ps2LoadLE<uint64_t>(ptr + 0x10u);
+        trxpos = Ps2LoadLE<uint64_t>(ptr + 0x20u);
+        trxreg = Ps2LoadLE<uint64_t>(ptr + 0x30u);
         const uint32_t shift = store ? 0u : 32u; // source fields for stores, destination fields for loads
         out.vram_addr = static_cast<uint16_t>((bitbltbuf >> shift) & 0x3FFFu);
         out.vram_width = static_cast<uint8_t>((bitbltbuf >> (shift + 16u)) & 0x3Fu);
@@ -1888,7 +1890,7 @@ namespace
             q[9] = 0x53ull; // TRXDIR host -> local
             q[10] = (static_cast<uint64_t>(2u) << 58u) | (1ull << 15u) | (imageQwc & 0x7FFFu);
         }
-        std::memcpy(ptr, q, sizeof(q));
+        Ps2StoreArr<uint64_t>(ptr, q, sizeof(q) / sizeof(q[0]));
         return true;
     }
 
@@ -1898,10 +1900,10 @@ namespace
         if (!ptr)
             return false;
         GsDispEnvMem env{};
-        std::memcpy(&env, ptr, sizeof(env));
+        Ps2LoadWords<uint64_t>(env, ptr);
         env.dispfb = dispfb;
         env.display = display;
-        std::memcpy(ptr, &env, sizeof(env));
+        Ps2StoreWords<uint64_t>(ptr, env);
         return true;
     }
 
@@ -1910,7 +1912,7 @@ namespace
         const uint8_t *ptr = getConstMemPtr(rdram, addr);
         if (!ptr)
             return false;
-        std::memcpy(&out, ptr, sizeof(out));
+        Ps2LoadWords<uint64_t>(out, ptr);
         return true;
     }
 
@@ -1919,7 +1921,7 @@ namespace
         const uint8_t *ptr = getConstMemPtr(rdram, addr);
         if (!ptr)
             return false;
-        std::memcpy(&out, ptr, sizeof(out));
+        Ps2LoadWords<uint64_t>(out, ptr);
         return true;
     }
 
@@ -1928,7 +1930,7 @@ namespace
         const uint8_t *ptr = getConstMemPtr(rdram, addr);
         if (!ptr)
             return false;
-        std::memcpy(&out, ptr, sizeof(out));
+        Ps2LoadWords<uint64_t>(out, ptr);
         return true;
     }
 
@@ -1937,7 +1939,7 @@ namespace
         uint8_t *ptr = getMemPtr(rdram, addr);
         if (!ptr)
             return false;
-        std::memcpy(ptr, &db, sizeof(db));
+        Ps2StoreWords<uint64_t>(ptr, db);
         return true;
     }
 
@@ -1946,7 +1948,7 @@ namespace
         uint8_t *ptr = getMemPtr(rdram, addr);
         if (!ptr)
             return false;
-        std::memcpy(ptr, &db, sizeof(db));
+        Ps2StoreWords<uint64_t>(ptr, db);
         return true;
     }
 
@@ -1958,6 +1960,8 @@ namespace
         if (!ptr)
             return false;
         std::memcpy(pairs, ptr, pairCount * sizeof(GsRegPairMem));
+        for (size_t i = 0; i < pairCount; ++i)
+            Ps2SwapWords<uint64_t>(pairs[i]);
         return true;
     }
 
