@@ -11,6 +11,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
+#include "runtime/gs/gs_capture_backend.h"
 #include "runtime/ee_scheduler.h"
 #include "ThreadNaming.h"
 #include "Kernel/Stubs/Audio.h"
@@ -2545,7 +2546,12 @@ void PS2Runtime::run()
             auto backend = std::make_unique<GSCpuBackend>();
             backend->SetAsync(true);
             backend->SetDisplayRegisters(&m_memory.gs());
-            m_gs.setRasterBackend(std::move(backend));
+            const char *captureDir = std::getenv("PS2X_GSCAP");
+            const char *captureFrames = std::getenv("PS2X_GSCAP_FRAMES");
+            if (captureDir && captureFrames)
+                m_gs.setRasterBackend(std::make_unique<GSCaptureBackend>(std::move(backend), m_memory.getRDRAM(), captureDir, captureFrames));
+            else
+                m_gs.setRasterBackend(std::move(backend));
         }
     }
 
