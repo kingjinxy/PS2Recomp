@@ -1,3 +1,72 @@
+// Debug output over the network: if USRDIR/debug_host.txt holds the PC's IPv4 address, both log files are streamed
+// to it over UDP (port 18194, read with tools/ps3_log.py) and the runtime prints a heartbeat.
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <net/net.h>
+#include <sysmodule/sysmodule.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstdlib>
+extern "C"
+{
+#include <pthread.h>
+}
+namespace
+{
+    int g_logSocket = -1;
+    sockaddr_in g_logAddr{};
+
+    void *logStreamThread(void *)
+    {
+        const char *paths[] = {"/dev_hdd0/game/SH2PS3000/USRDIR/sh2.log", "/dev_hdd0/game/SH2PS3000/USRDIR/sh2.err.log"};
+        long sent[2] = {0, 0};
+        for (;;)
+        {
+            for (int i = 0; i < 2; ++i)
+                if (std::FILE *f = std::fopen(paths[i], "rb"))
+                {
+                    std::fseek(f, sent[i], SEEK_SET);
+                    char buf[1024];
+                    size_t n;
+                    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
+                    {
+                        sendto(g_logSocket, buf, n, 0, reinterpret_cast<sockaddr *>(&g_logAddr), sizeof g_logAddr);
+                        sent[i] += static_cast<long>(n);
+                        usleep(2000);
+                    }
+                    std::fclose(f);
+                }
+            usleep(250000);
+        }
+    }
+
+    void startLogStream()
+    {
+        std::FILE *f = std::fopen("/dev_hdd0/game/SH2PS3000/USRDIR/debug_host.txt", "r");
+        if (!f)
+            return;
+        char ip[64] = {};
+        const bool got = std::fscanf(f, "%63s", ip) == 1;
+        std::fclose(f);
+        if (!got)
+            return;
+        sysModuleLoad(SYSMODULE_NET);
+        netInitialize();
+        g_logSocket = socket(AF_INET, SOCK_DGRAM, 0);
+        if (g_logSocket < 0)
+            return;
+        g_logAddr.sin_family = AF_INET;
+        g_logAddr.sin_port = htons(18194);
+        g_logAddr.sin_addr.s_addr = inet_addr(ip);
+        setenv("PS2X_HEARTBEAT", "1", 1);
+        const char hello[] = "[ps3] log stream connected\n";
+        sendto(g_logSocket, hello, sizeof hello - 1, 0, reinterpret_cast<sockaddr *>(&g_logAddr), sizeof g_logAddr);
+        pthread_t t;
+        pthread_create(&t, nullptr, logStreamThread, nullptr);
+    }
+}
+
 // PS3 implementation of the raylib subset in raylib.h: RSX framebuffer, libaudio, libio pad.
 // Video is a CPU blit into the display buffer (no RSX shaders yet); audio is a thread that fills libaudio blocks.
 #include "raylib.h"
@@ -18,6 +87,9 @@ extern "C"
 #include <sys/event_queue.h>
 #include <sysutil/sysutil.h>
 #include <sysutil/video.h>
+#include <malloc.h>
+#include <sys/thread.h>
+#include <ppu-lv2.h>
 #include <rsx/rsx.h>
 #include <audio/audio.h>
 #include <io/pad.h>
@@ -34,8 +106,8 @@ namespace
 
     gcmContextData *g_ctx = nullptr;
     u32 *g_fb[2] = {};
-    int g_back = 0;
-    bool g_firstFlip = true;
+    u32 *g_stage = nullptr;           // main loop draws here; the present thread copies it out
+    std::atomic<bool> g_full{false}; // g_stage holds a finished frame not yet copied
     u32 g_w = 0, g_h = 0, g_pitch = 0;
     bool g_windowReady = false;
     std::atomic<bool> g_exit{false};
@@ -51,6 +123,31 @@ namespace
         while (gcmGetFlipStatus() != 0)
             usleep(200);
         gcmResetFlipStatus();
+    }
+
+    // LV2 schedules strictly by priority and the game and GS threads are CPU-bound, so the main loop can go
+    // a minute without running. The XMB is drawn on flips, so flips and system events get their own thread.
+    void presentThread(void *)
+    {
+        int front = 0;
+        int exitTicks = 0;
+        gcmResetFlipStatus();
+        for (;;)
+        {
+            sysUtilCheckCallback();
+            if (g_exit && ++exitTicks > 120)
+                { lv2syscall1(22, 0); } // sys_process_exit: the runtime did not stop in ~2 s
+            if (g_full.load(std::memory_order_acquire))
+            {
+                front ^= 1;
+                std::memcpy(g_fb[front], g_stage, g_pitch * g_h);
+                g_full.store(false, std::memory_order_release);
+            }
+            gcmSetFlip(g_ctx, front);
+            rsxFlushBuffer(g_ctx);
+            gcmSetWaitFlip(g_ctx);
+            waitFlip();
+        }
     }
 
     // ---- audio ----
@@ -142,6 +239,7 @@ void SetTargetFPS(int) {} // vsync paces the flip
 void InitWindow(int, int, const char *)
 {
     beacon("[ps3] InitWindow\n");
+    startLogStream();
     void *host = memalign(1024 * 1024, kHostSize);
     rsxInit(&g_ctx, kCmdSize, kHostSize, host);
     videoState state;
@@ -174,8 +272,10 @@ void InitWindow(int, int, const char *)
         gcmSetDisplayBuffer(i, off, g_pitch, g_w, g_h);
         std::memset(g_fb[i], 0, g_pitch * g_h);
     }
-    gcmResetFlipStatus();
+    g_stage = static_cast<u32 *>(std::calloc(g_h, g_pitch));
     sysUtilRegisterCallback(0, sysCallback, nullptr);
+    sys_ppu_thread_t presenter;
+    sysThreadCreate(&presenter, presentThread, nullptr, 200, 0x10000, 0, const_cast<char *>("present"));
     g_windowReady = true;
 }
 
@@ -185,21 +285,25 @@ bool WindowShouldClose() { return g_exit; }
 int GetScreenWidth() { return static_cast<int>(g_w); }
 int GetScreenHeight() { return static_cast<int>(g_h); }
 
-void BeginDrawing() { sysUtilCheckCallback(); }
-void ClearBackground(Color) { std::memset(g_fb[g_back], 0, g_pitch * g_h); }
-
-void EndDrawing()
+void BeginDrawing()
 {
-    if (g_firstFlip)
-        gcmResetFlipStatus();
-    else
-        waitFlip();
-    g_firstFlip = false;
-    gcmSetFlip(g_ctx, g_back);
-    rsxFlushBuffer(g_ctx);
-    gcmSetWaitFlip(g_ctx);
-    g_back ^= 1;
+    while (g_full.load(std::memory_order_acquire))
+        usleep(2000);
 }
+void ClearBackground(Color) { std::memset(g_stage, 0, g_pitch * g_h); }
+
+// for the heartbeat: heap in use and free lv2 user memory, in KB
+extern "C" void ps3MemStats(unsigned *heapKB, unsigned *freeKB)
+{
+    u32 info[2] = {};
+    {
+        lv2syscall1(352, reinterpret_cast<u64>(info)); // sys_memory_get_user_memory_size
+    }
+    *heapKB = static_cast<unsigned>(mallinfo().uordblks) >> 10;
+    *freeKB = info[1] >> 10;
+}
+
+void EndDrawing() { g_full.store(true, std::memory_order_release); }
 
 Image GenImageColor(int width, int height, Color)
 {
@@ -234,7 +338,7 @@ void DrawTexturePro(Texture2D t, Rectangle s, Rectangle d, Vector2, float, Color
     xmap.resize(dw);
     for (int x = 0; x < dw; ++x)
         xmap[x] = static_cast<int>(s.x) + static_cast<int>((static_cast<long long>(x) * static_cast<int>(s.width)) / dw);
-    u32 *fb = g_fb[g_back];
+    u32 *fb = g_stage;
     int lastSy = -1;
     for (int y = 0; y < dh; ++y)
     {

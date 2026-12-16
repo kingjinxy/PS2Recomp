@@ -380,6 +380,10 @@ namespace
     }
 }
 
+#ifdef PS2X_PLATFORM_PS3
+extern "C" void ps3MemStats(unsigned *heapKB, unsigned *freeKB);
+extern std::atomic<unsigned> g_ps3GsQueueBytes;
+#endif
 static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
 {
     static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
@@ -2601,6 +2605,27 @@ void PS2Runtime::run()
 
             }
         });
+#ifdef PS2X_PLATFORM_PS3
+        if (static const bool heartbeat = std::getenv("PS2X_HEARTBEAT") != nullptr; heartbeat)
+        {
+            static const auto t0 = std::chrono::steady_clock::now();
+            static long long next = 0;
+            static unsigned frames = 0;
+            ++frames;
+            const long long t = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count();
+            if (t >= next)
+            {
+                next = t + 5;
+                std::cerr << "[hb] t=" << t << " frames=" << frames << " vblanks=" << m_memory.gs().vsyncTick.load() << std::hex
+                          << " pc=" << m_debugPc.load() << " ra=" << m_debugRa.load() << std::dec
+                          << " dma=" << m_memory.dmaStartCount();
+                unsigned heapKB, freeKB;
+                ps3MemStats(&heapKB, &freeKB);
+                std::cerr << " heapKB=" << heapKB << " freeKB=" << freeKB
+                          << " gsQueueKB=" << (g_ps3GsQueueBytes.load() >> 10) << std::endl;
+            }
+        }
+#endif
         uint32_t presentWidth = FB_WIDTH;
         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
         UploadFrame(frameTex, this, presentWidth, presentHeight);

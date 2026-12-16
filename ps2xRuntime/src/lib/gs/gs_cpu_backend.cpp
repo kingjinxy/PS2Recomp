@@ -1532,6 +1532,10 @@ namespace
     constexpr size_t kMaxQueuedCommands = 2048u;
 }
 
+#ifdef PS2X_PLATFORM_PS3
+std::atomic<unsigned> g_ps3GsQueueBytes{0};
+#endif
+
 void GSCpuBackend::SetAsync(bool enabled)
 {
     if (enabled == m_async)
@@ -1567,7 +1571,12 @@ void GSCpuBackend::Enqueue(Command &&command)
 {
     {
         std::unique_lock<std::mutex> lock(m_queueMutex);
+#ifdef PS2X_PLATFORM_PS3
+        // Commands carry texture uploads: without a byte limit a slow rasterizer lets them fill the 256 MB.
+        m_queueProgress.wait(lock, [this]() { return m_queue.size() < kMaxQueuedCommands && g_ps3GsQueueBytes < (8u << 20); });
+#else
         m_queueProgress.wait(lock, [this]() { return m_queue.size() < kMaxQueuedCommands; });
+#endif
         // Nothing was queued since the vblank, so this stream position is the vblank itself.
         if (m_displayRegs)
         {
@@ -1589,6 +1598,9 @@ void GSCpuBackend::Enqueue(Command &&command)
                 ++m_queueSubmitted;
             }
         }
+#ifdef PS2X_PLATFORM_PS3
+        g_ps3GsQueueBytes += static_cast<unsigned>(sizeof(Command) + command.data.size());
+#endif
         m_queue.push_back(std::move(command));
         ++m_queueSubmitted;
     }
@@ -1630,9 +1642,19 @@ void GSCpuBackend::RunQueue()
                 // Nothing on this thread may unwind past the queue, or readers would wait forever.
                 std::cerr << "[GS] command " << static_cast<int>(command.kind) << " failed on the GS thread: " << error.what() << std::endl;
             }
+#ifdef PS2X_PLATFORM_PS3
+            const unsigned bytes = command.kind != Command::Kind::CaptureFrame
+                                       ? static_cast<unsigned>(sizeof(Command) + command.data.size()) : 0u;
+            std::vector<uint8_t>().swap(command.data); // now, not when the whole batch of commands is done
+#endif
             // Readers wait on completed commands, so batches still queued would hold them up needlessly.
             std::lock_guard<std::mutex> lock(m_queueMutex);
             ++m_queueCompleted;
+#ifdef PS2X_PLATFORM_PS3
+            // Under the lock, so a producer cannot miss the wakeup between its check and its wait.
+            if (g_ps3GsQueueBytes.fetch_sub(bytes) >= (8u << 20) && g_ps3GsQueueBytes < (8u << 20))
+                m_queueProgress.notify_all();
+#endif
         }
         bool idle = false;
         {

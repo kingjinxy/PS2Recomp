@@ -136,7 +136,7 @@ namespace
         const uint32_t destOff = destVec * 16u;
 
         uint32_t lanes[4] = {0u, 0u, 0u, 0u};
-        std::memcpy(lanes, vuData + destOff, sizeof(lanes));
+        Ps2LoadArr<uint32_t>(lanes, vuData + destOff, 4);
         uint32_t decompressed[4] = {lanes[0], lanes[1], lanes[2], lanes[3]};
         bool decoded = false;
 
@@ -305,7 +305,7 @@ namespace
             lanes[field] = writeVal;
         }
 
-        std::memcpy(vuData + destOff, lanes, sizeof(lanes));
+        Ps2StoreArr<uint32_t>(vuData + destOff, lanes, 4);
     }
     }
 }
@@ -402,7 +402,7 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
                 stash();
                 break;
             }
-            std::memcpy(vif0_regs.row, data + pos, 16u);
+            Ps2LoadArr<uint32_t>(vif0_regs.row, data + pos, 4);
             pos += 16u;
             continue;
         }
@@ -413,7 +413,7 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
                 stash();
                 break;
             }
-            std::memcpy(vif0_regs.col, data + pos, 16u);
+            Ps2LoadArr<uint32_t>(vif0_regs.col, data + pos, 4);
             pos += 16u;
             continue;
         }
@@ -549,7 +549,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         }
 
         uint32_t cmd;
-        memcpy(&cmd, data + pos, 4);
+        cmd = Ps2LoadLE<uint32_t>(data + pos);
         pos += 4;
 
         uint8_t opcode = (cmd >> 24) & 0x7F;
@@ -675,7 +675,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 stash();
                 break;
             }
-            std::memcpy(vif1_regs.row, data + pos, 16);
+            Ps2LoadArr<uint32_t>(vif1_regs.row, data + pos, 4);
             pos += 16;
             continue;
         }
@@ -686,7 +686,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 stash();
                 break;
             }
-            std::memcpy(vif1_regs.col, data + pos, 16);
+            Ps2LoadArr<uint32_t>(vif1_regs.col, data + pos, 4);
             pos += 16;
             continue;
         }

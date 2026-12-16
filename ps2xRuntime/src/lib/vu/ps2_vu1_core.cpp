@@ -774,13 +774,13 @@ void VU1Interpreter::commitReadyPipelines()
         if (m_activeVuData && store.address + 16u <= m_activeVuDataSize)
         {
             uint32_t oldWords[4]{};
-            std::memcpy(oldWords, m_activeVuData + store.address, sizeof(oldWords));
+            Ps2LoadArr<uint32_t>(oldWords, m_activeVuData + store.address, 4);
             for (uint32_t component = 0; component < 4u; ++component)
             {
                 if ((store.laneMask & laneForComponent(component)) != 0u)
                     oldWords[component] = store.words[component];
             }
-            std::memcpy(m_activeVuData + store.address, oldWords, sizeof(oldWords));
+            Ps2StoreArr<uint32_t>(m_activeVuData + store.address, oldWords, 4);
         }
         store = {};
     }
