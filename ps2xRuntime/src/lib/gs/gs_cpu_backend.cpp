@@ -3360,30 +3360,32 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                 continue;
             }
 
-            for (int x = drawX0; x <= drawX1; ++x)
+            // With one raster thread nothing is batched: choose the format-specialized writer here too.
+            dispatchTargetFormats(pipe.fpsm, pipe.zpsm, [&](auto frameFormat, auto depthFormat)
             {
-                raster.beginSample(y, x);
-                const uint32_t texel = SampleTextureAxes(sampler, columns[static_cast<size_t>(x - drawX0)], row);
-                raster.sampled(y, x);
+                for (int x = drawX0; x <= drawX1; ++x)
+                {
+                    raster.beginSample(y, x);
+                    const uint32_t texel = SampleTextureAxes(sampler, columns[static_cast<size_t>(x - drawX0)], row);
+                    raster.sampled(y, x);
 
-                uint8_t tr = static_cast<uint8_t>(texel & 0xFF);
-                uint8_t tg = static_cast<uint8_t>((texel >> 8) & 0xFF);
-                uint8_t tb = static_cast<uint8_t>((texel >> 16) & 0xFF);
-                uint8_t ta = static_cast<uint8_t>((texel >> 24) & 0xFF);
-
-                const TextureCombineResult color = combineTexture(tex, r, g, b, a, tr, tg, tb, ta);
-                writtenPixels += WritePixel(pipe, x, y, z1, color.r, color.g, color.b, color.a, v1.fog) ? 1u : 0u;
-            }
+                    const TextureCombineResult color = combineTexture(tex, r, g, b, a,
+                                                                      static_cast<uint8_t>(texel & 0xFF), static_cast<uint8_t>((texel >> 8) & 0xFF),
+                                                                      static_cast<uint8_t>((texel >> 16) & 0xFF), static_cast<uint8_t>((texel >> 24) & 0xFF));
+                    writtenPixels += WritePixelFor<decltype(frameFormat)::value, decltype(depthFormat)::value>(pipe, x, y, z1, color.r, color.g, color.b, color.a, v1.fog) ? 1u : 0u;
+                }
+            });
         }
     }
     else
     {
         const PixelPipeline pipe = MakePixelPipeline(state, raster);
-        for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+        dispatchTargetFormats(pipe.fpsm, pipe.zpsm, [&](auto frameFormat, auto depthFormat)
         {
-            for (int x = drawX0; x <= drawX1; ++x)
-                writtenPixels += WritePixel(pipe, x, y, z1, r, g, b, a, v1.fog) ? 1u : 0u;
-        }
+            for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+                for (int x = drawX0; x <= drawX1; ++x)
+                    writtenPixels += WritePixelFor<decltype(frameFormat)::value, decltype(depthFormat)::value>(pipe, x, y, z1, r, g, b, a, v1.fog) ? 1u : 0u;
+        });
     }
     if (raster.stats)
     {
