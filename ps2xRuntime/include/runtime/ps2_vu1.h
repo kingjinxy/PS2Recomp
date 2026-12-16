@@ -1,6 +1,7 @@
 #ifndef PS2_VU1_H
 #define PS2_VU1_H
 
+#include <vector>
 #include <array>
 #include <bit>
 #include "ps2_endian.h"
@@ -37,6 +38,21 @@ struct VU1State
     uint32_t branchTarget;
     uint32_t branchDelay;
 };
+
+// A game build can supply ahead-of-time translations of its VU1 microprograms (src/vu_translated/, see CMakeLists).
+// The function runs the program at io.state.pc on the copies in io and returns true, or returns false if it cannot
+// (unknown code, entry point or jump target); nothing outside io may change. PS2X_VU_INTERPRET=1 turns them off,
+// PS2X_VU_VERIFY=1 interprets every run as well and reports any difference.
+struct Vu1Translated
+{
+    VU1State state;
+    uint8_t data[0x4000];
+    uint64_t cycles;
+    std::vector<uint8_t> packets;  // PATH1 packets, back to back
+    std::vector<uint32_t> sizes;
+};
+using Vu1TranslatedFn = bool (*)(const uint8_t *code, Vu1Translated &io);
+inline Vu1TranslatedFn g_vu1Translated = nullptr;
 
 class VU1Interpreter
 {

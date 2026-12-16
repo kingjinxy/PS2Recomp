@@ -1,3 +1,4 @@
+#include "runtime/ps2_prof.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_endian.h"
 #include "runtime/ps2_address.h"
@@ -2037,6 +2038,7 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
 
 void PS2Memory::processPendingTransfers()
 {
+    ps2prof::Scope profScope(ps2prof::DMA);
     const bool hadGif = !m_pendingGifTransfers.empty();
     uint32_t observedGifQwc = 0u;
     for (const auto &transfer : m_pendingGifTransfers)

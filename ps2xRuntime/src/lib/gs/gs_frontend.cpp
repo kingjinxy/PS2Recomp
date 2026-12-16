@@ -1,3 +1,4 @@
+#include "runtime/ps2_prof.h"
 #include "ps2_endian.h"
 #include "runtime/ps2_dropped.h"
 #include "runtime/gs/gs_frontend.h"
@@ -642,6 +643,7 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
 
 void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
 {
+    ps2prof::Scope profScope(ps2prof::GS);
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     if (!data || sizeBytes < 16 || !m_backend)
         return;

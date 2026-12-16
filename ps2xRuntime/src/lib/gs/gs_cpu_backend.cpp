@@ -1,3 +1,4 @@
+#include "runtime/ps2_prof.h"
 #include "ps2_thread.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "ps2_endian.h"
@@ -1569,6 +1570,7 @@ void GSCpuBackend::SetDisplayRegisters(const GSRegisters *regs)
 
 void GSCpuBackend::Enqueue(Command &&command)
 {
+    ps2prof::Scope profScope(ps2prof::GSWAIT);
     {
         std::unique_lock<std::mutex> lock(m_queueMutex);
 #ifdef PS2X_PLATFORM_PS3
@@ -1609,6 +1611,7 @@ void GSCpuBackend::Enqueue(Command &&command)
 
 void GSCpuBackend::WaitForQueue() const
 {
+    ps2prof::Scope profScope(ps2prof::GSWAIT);
     if (!m_async)
         return;
     std::unique_lock<std::mutex> lock(m_queueMutex);
@@ -1633,6 +1636,7 @@ void GSCpuBackend::RunQueue()
         m_queueProgress.notify_all();
         for (Command &command : work)
         {
+            ps2prof::GsThreadScope profBusy;
             try
             {
                 Execute(command);
@@ -1664,7 +1668,10 @@ void GSCpuBackend::RunQueue()
         m_queueProgress.notify_all();
         // Nothing else to do: rasterize what is batched now instead of when someone next reads.
         if (idle)
+        {
+            ps2prof::GsThreadScope profBusy;
             FlushNow();
+        }
         if (gsStatsEnabled())
             printGsStatsIfDue();
     }

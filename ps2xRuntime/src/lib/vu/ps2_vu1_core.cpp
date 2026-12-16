@@ -1,3 +1,4 @@
+#include "runtime/ps2_prof.h"
 #include "runtime/ps2_dropped.h"
 #include <bit>
 #include "ps2_endian.h"
@@ -14,11 +15,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iostream>
 #include <limits>
 #include <ps2_log.h>
 
 namespace
 {
+    Vu1Translated *g_vu1PacketTap = nullptr; // verify mode: what the interpreter submits
+
     constexpr uint8_t laneForComponent(uint32_t component)
     {
         return static_cast<uint8_t>(1u << (3u - component));
@@ -868,7 +872,14 @@ void VU1Interpreter::finishXgkick()
         return;
 
     if (m_activeMemory)
+    {
+        if (g_vu1PacketTap)
+        {
+            g_vu1PacketTap->packets.insert(g_vu1PacketTap->packets.end(), m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
+            g_vu1PacketTap->sizes.push_back(m_xgkick.totalBytes);
+        }
         m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);
+    }
     else if (m_activeGs)
         m_activeGs->processGIFPacket(m_xgkick.packet.data(), m_xgkick.totalBytes);
     m_xgkick.active = false;
@@ -1571,6 +1582,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
                          uint8_t *vuData, uint32_t dataSize,
                          GS &gs, PS2Memory *memory, uint32_t maxCycles)
 {
+    ps2prof::Scope profScope(ps2prof::VU1);
     m_activeVuData = vuData;
     m_activeVuDataSize = dataSize;
     m_activeGs = &gs;
@@ -1580,6 +1592,46 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
 
     const int previousRoundingMode = std::fegetround();
     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
+    static const bool translate = !std::getenv("PS2X_VU_INTERPRET");
+    static const bool verify = std::getenv("PS2X_VU_VERIFY") != nullptr;
+    static Vu1Translated tr, seen;
+    bool verifying = false;
+    if (m_unit == Unit::VU1 && g_vu1Translated && translate)
+    {
+        static uint64_t runs = 0, translated = 0;
+        if (++runs % 100000 == 0)
+            std::cerr << "[vu1] " << runs << " runs, " << translated << " translated" << std::endl;
+        if (memory && codeSize == 0x4000 && dataSize == 0x4000 && !m_state.ebit && !m_state.haltAfterDelaySlot &&
+            !m_state.branchPending && !m_viBranchBackupValid && !pipelinesPending())
+        {
+            tr.state = m_state;
+            std::memcpy(tr.data, vuData, 0x4000);
+            tr.cycles = 0;
+            tr.packets.clear(), tr.sizes.clear();
+            if (g_vu1Translated(vuCode, tr))
+            {
+                ++translated;
+                tr.state.cycles = m_cycle + tr.cycles;
+                if (!verify)
+                {
+                    m_state = tr.state;
+                    std::memcpy(vuData, tr.data, 0x4000);
+                    const uint8_t *packet = tr.packets.data();
+                    for (uint32_t size : tr.sizes)
+                        memory->submitGifPacket(GifPathId::Path1, packet, size), packet += size;
+                    m_cycle = m_state.cycles;
+                    m_workingClip = m_state.clip;
+                    if (useVuRounding && previousRoundingMode != -1)
+                        std::fesetround(previousRoundingMode);
+                    return;
+                }
+                verifying = true;
+                seen.packets.clear(), seen.sizes.clear();
+                g_vu1PacketTap = &seen;
+            }
+        }
+    }
+    const uint32_t entryPc = m_state.pc;
     const uint64_t budgetEnd = m_cycle + maxCycles;
     bool programEnded = false;
     while (m_cycle < budgetEnd && !m_stopRequested)
@@ -1735,6 +1787,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     else if (m_cycle >= budgetEnd)
         ps2Dropped("VU program cut off at cycle budget, pc", m_state.pc);
     m_state.cycles = m_cycle;
+    if (verifying)
+    {
+        g_vu1PacketTap = nullptr;
+        static uint64_t checked = 0, bad = 0;
+        const bool state = !std::memcmp(&m_state, &tr.state, sizeof m_state);
+        const bool data = !std::memcmp(vuData, tr.data, 0x4000);
+        const bool packets = seen.sizes == tr.sizes && seen.packets == tr.packets;
+        if (!(state && data && packets) && ++bad <= 20)
+            std::cerr << "[vu1-verify] MISMATCH at entry 0x" << std::hex << entryPc << std::dec << ": state " << state
+                      << " data " << data << " packets " << packets << std::endl;
+        if (++checked % 20000 == 0)
+            std::cerr << "[vu1-verify] " << checked << " runs checked, " << bad << " mismatches" << std::endl;
+    }
     if (useVuRounding && previousRoundingMode != -1)
         std::fesetround(previousRoundingMode);
 }

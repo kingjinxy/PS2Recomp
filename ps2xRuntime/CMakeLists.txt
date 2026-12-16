@@ -471,6 +471,14 @@ else()
     )
 endif()
 
+# Optional ahead-of-time translated VU1 microprograms of the game (generated, like src/runner).
+file(GLOB VU_TRANSLATED_SRC_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/vu_translated/*.cpp")
+if(VU_TRANSLATED_SRC_FILES)
+    target_sources(ps2EntryRunner PRIVATE ${VU_TRANSLATED_SRC_FILES})
+    set_source_files_properties(${VU_TRANSLATED_SRC_FILES} PROPERTIES
+        SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS "-frounding-math")
+endif()
+
 if(PS2X_ENABLE_RUNNER_UNITY_BUILD)
     set_target_properties(ps2EntryRunner PROPERTIES
         UNITY_BUILD ON

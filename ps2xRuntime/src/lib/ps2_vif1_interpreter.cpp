@@ -1,4 +1,5 @@
 // Based on Blackline Interactive implementation
+#include "runtime/ps2_prof.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_endian.h"
 #include "runtime/ps2_dropped.h"
@@ -490,6 +491,7 @@ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
 
 void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
 {
+    ps2prof::Scope profScope(ps2prof::DMA);
     if (sizeBytes == 0u)
         return;
 
