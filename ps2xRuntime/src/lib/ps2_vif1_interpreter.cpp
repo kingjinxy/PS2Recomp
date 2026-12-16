@@ -246,6 +246,10 @@ namespace
             handledFormat = false;
         }
 
+        // V2 repeats its two values into z and w.
+        if (handledFormat && vn == 1u)
+            decompressed[2] = decompressed[0], decompressed[3] = decompressed[1];
+
         if (!handledFormat && decoded)
             ps2Dropped("vif1 unpack unknown format, opcode", opcode);
 

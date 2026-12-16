@@ -508,6 +508,34 @@ void register_ps2_memory_tests()
             t.Equals(mem.vif1_regs.col[3], 0xAAAA0004u, "STCOL should set col[3]");
         });
 
+        tc.Run("VIF UNPACK V2 repeats x and y into z and w", [](TestCase &t)
+        {
+            PS2Memory mem;
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            // V2-32, V2-16, V2-8, each over memory that holds something else.
+            const uint8_t opcodes[] = {0x64u, 0x65u, 0x66u};
+            const uint32_t sizes[] = {4u, 2u, 1u};
+            for (int f = 0; f < 3; ++f)
+            {
+                std::memset(mem.getVU1Data(), 0xEE, 16);
+                std::vector<uint8_t> packet;
+                appendU32(packet, makeVifCmd(opcodes[f], 1u, 0x4000u));
+                for (uint8_t value : {uint8_t(0x11), uint8_t(0x22)})
+                {
+                    packet.push_back(value);
+                    packet.insert(packet.end(), sizes[f] - 1u, 0u);
+                }
+                packet.resize((packet.size() + 3u) & ~size_t(3));
+                mem.processVIF1Data(packet.data(), static_cast<uint32_t>(packet.size()));
+                uint32_t out[4];
+                std::memcpy(out, mem.getVU1Data(), 16);
+                t.Equals(out[0], 0x11u, "x");
+                t.Equals(out[1], 0x22u, "y");
+                t.Equals(out[2], 0x11u, "z is x");
+                t.Equals(out[3], 0x22u, "w is y");
+            }
+        });
+
         tc.Run("VIF UNPACK V4-16 sign and zero extension follow immediate bit14", [](TestCase &t)
         {
             PS2Memory mem;
