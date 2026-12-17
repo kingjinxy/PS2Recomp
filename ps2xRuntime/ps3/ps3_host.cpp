@@ -403,6 +403,8 @@ void BeginDrawing()
 }
 void ClearBackground(Color) { std::memset(g_stage, 0, g_pitch * g_h); }
 
+void ps3RequestQuit() { g_quit = true; }
+
 // for the heartbeat: heap in use and free lv2 user memory, in KB
 extern "C" void ps3MemStats(unsigned *heapKB, unsigned *freeKB)
 {

@@ -4,6 +4,7 @@
 // All RSX commands are issued under g_lock: draws from the GS caller's thread, the display pass from the host's
 // present thread.
 #include "gs_rsx_backend.h"
+#include "gs_async_backend.h"
 #include "gs_rsx_shaders.h"
 #include "ps2_thread.h"
 #include "runtime/gs/gs_cpu_backend.h"
@@ -23,6 +24,7 @@
 gcmContextData *ps3RsxContext();                       // ps3_host.cpp; nullptr unless enabled
 // show draws the picture into the given buffer and then calls flip, all while no other thread issues RSX commands
 void ps3RsxSetShow(void (*show)(u32 colorOffset, u32 width, u32 height, void (*flip)()));
+void ps3RequestQuit(); // ps3_host.cpp
 
 namespace
 {
@@ -812,5 +814,11 @@ std::unique_ptr<GSRasterBackend> ps3MakeRsxBackend(const GSRegisters *regs)
 {
     if (!ps3RsxContext())
         return nullptr;
-    return std::make_unique<GSRsxBackend>(regs);
+    // USRDIR/gs_async: the backend runs on the second PPU thread while the game carries on.
+    if (access("/dev_hdd0/game/SH2PS3000/USRDIR/gs_async", F_OK) != 0)
+        return std::make_unique<GSRsxBackend>(regs);
+    auto async = std::make_unique<GSAsyncBackend>(regs, ps3RequestQuit);
+    async->start(std::make_unique<GSRsxBackend>(async->displayRegisters()));
+    std::cerr << "[rsx] on its own thread" << std::endl;
+    return async;
 }
