@@ -115,6 +115,7 @@ namespace ps2vif
 
         void run()
         {
+            ps2prof::attach(ps2prof::VifThread, "vif", ps2prof::IDLE);
 #ifdef __lv2ppu__
             // LV2 does not time-slice equal priorities. This thread is the frame's critical path and sleeps through most
             // of each SPU job, so it has to preempt the EE and GS threads when it wakes. (Lower number: higher priority.)

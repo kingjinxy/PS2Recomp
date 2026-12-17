@@ -1,18 +1,20 @@
 #pragma once
 // Frame profiler, on with PS2X_PROF=1 (on the PS3 also whenever the log stream is on). Prints one [prof] block to
-// stderr every 5 s. The game thread's time is split into exclusive categories that add up to wall time; the GS
-// thread has one busy counter. All times are wall clock, so they include time the thread was preempted.
+// stderr every 5 s: for the game thread and for each worker that called attach(), that thread's time per game frame,
+// split into exclusive categories. All times are wall clock, so they include time the thread was preempted.
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
-#include <thread>
+#include <string>
 
 namespace ps2prof
 {
-    enum Cat { EE, DMA, VU0, VU1, GS, GSWAIT, IDLE, COUNT };
+    enum Cat { EE, DMA, VU0, VU1, SPU, GS, TEX, GSWAIT, IDLE, COUNT };
+    inline const char *const kNames[COUNT] = {"ee", "dma/vif", "vu0", "vu1", "spu-wait", "gs", "tex-decode", "wait", "idle"};
+    enum Slot { GameThread, VifThread, GsThread, SLOTS };
 
     inline uint64_t ticks()
     {
@@ -23,22 +25,50 @@ namespace ps2prof
 #endif
     }
 
+    // Written only by its own thread; the game thread reads the totals when it reports.
+    struct PerThread
+    {
+        std::atomic<uintptr_t> stackTop{0};
+        const char *name = "";
+        std::atomic<int> cur{IDLE};
+        std::atomic<uint64_t> last{0};
+        std::atomic<uint64_t> acc[COUNT] = {};
+        uint64_t reported[COUNT] = {}; // game thread only
+    };
+
     struct State
     {
         bool on = false;
-        std::thread::id owner{}; // the game thread; scopes on other threads do nothing
-        int cur = EE;
-        uint64_t last = 0;
-        uint64_t acc[COUNT] = {};   // since the last game frame
-        uint64_t total[COUNT] = {}; // since the last report
-        uint64_t worst[COUNT] = {}, worstTicks = 0;
-        uint64_t frameStart = 0, reportStart = 0;
+        PerThread thread[SLOTS];
+        uint64_t frameStart = 0, reportStart = 0, worstTicks = 0;
         std::chrono::steady_clock::time_point reportTime{};
         uint32_t gameFrame = 0, frameAddr = 0x1101BAC; // retail NTSC-U v2.01 frame counter
         unsigned frames = 0, vblanks = 0;
         std::atomic<uint64_t> gsThread{0};
     };
     inline State s;
+
+    // Call on the thread itself, near the top of its stack. Threads are told apart by their stacks (4 MB or more each):
+    // the PS3 toolchain's this_thread::get_id() is the same on every thread.
+    inline void attach(Slot slot, const char *name, Cat initial)
+    {
+        char here;
+        PerThread &t = s.thread[slot];
+        t.name = name;
+        t.cur = initial;
+        t.last = ticks();
+        t.stackTop.store(reinterpret_cast<uintptr_t>(&here) + 4096, std::memory_order_release);
+    }
+
+    inline PerThread *self()
+    {
+        char here;
+        const uintptr_t p = reinterpret_cast<uintptr_t>(&here);
+        for (PerThread &t : s.thread)
+            if (t.stackTop.load(std::memory_order_acquire) - p < (4u << 20) - 8192)
+                return &t;
+        return nullptr;
+    }
 
     inline void start() // call on the game thread
     {
@@ -48,33 +78,34 @@ namespace ps2prof
 #endif
         if (const char *a = std::getenv("PS2X_PROF_FRAME_ADDR"))
             s.frameAddr = static_cast<uint32_t>(std::strtoul(a, nullptr, 0)) & 0x1FFFFFCu;
-        s.owner = std::this_thread::get_id();
-        s.last = s.frameStart = s.reportStart = ticks();
+        attach(GameThread, "game", EE);
+        s.frameStart = s.reportStart = ticks();
         s.reportTime = std::chrono::steady_clock::now();
     }
 
-    inline int enter(int cat)
+    inline int enter(PerThread &t, int cat)
     {
         const uint64_t now = ticks();
-        s.acc[s.cur] += now - s.last;
-        s.last = now;
-        const int prev = s.cur;
-        s.cur = cat;
+        const int prev = t.cur.load(std::memory_order_relaxed);
+        t.acc[prev].store(t.acc[prev].load(std::memory_order_relaxed) + now - t.last.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        t.last.store(now, std::memory_order_relaxed);
+        t.cur.store(cat, std::memory_order_relaxed);
         return prev;
     }
 
     struct Scope
     {
-        int prev = -1;
+        PerThread *t = nullptr;
+        int prev = 0;
         explicit Scope(Cat cat)
         {
-            if (s.on && std::this_thread::get_id() == s.owner)
-                prev = enter(cat);
+            if (s.on && (t = self()))
+                prev = enter(*t, cat);
         }
         ~Scope()
         {
-            if (prev >= 0)
-                enter(prev);
+            if (t)
+                enter(*t, prev);
         }
     };
 
@@ -90,29 +121,42 @@ namespace ps2prof
 
     inline void report(uint64_t now, double seconds)
     {
-        for (int i = 0; i < COUNT; ++i) // include the unfinished frame
-            s.total[i] += s.acc[i], s.acc[i] = 0;
         const double ms = seconds * 1000.0 / static_cast<double>(now - s.reportStart); // ms per tick
         const double n = s.frames ? s.frames : 1;
         const uint64_t gs = s.gsThread.exchange(0, std::memory_order_relaxed);
         char buf[256]; // printed through std::cerr: on the PS3 each thread has its own stderr, and only main's is the log file
-        auto line = [&buf](const char *what, const uint64_t *t, double k) {
-            std::snprintf(buf, sizeof buf, "[prof]   %s ms: ee %.1f  dma/vif %.1f  vu0 %.1f  vu1 %.1f  gs %.1f  gs-wait %.1f  idle %.1f\n",
-                         what, t[EE] * k, t[DMA] * k, t[VU0] * k, t[VU1] * k, t[GS] * k, t[GSWAIT] * k, t[IDLE] * k);
-            std::cerr << buf;
-        };
-        std::snprintf(buf, sizeof buf, "[prof] %.1f s  game frames %u (%.1f fps)  vblanks %u (%.1f/s)  gs thread busy %.0f%%\n",
-                     seconds, s.frames, s.frames / seconds, s.vblanks, s.vblanks / seconds, gs * ms / (seconds * 10.0));
-        std::cerr << buf;
-        line(s.frames ? "avg/frame" : "no frames, whole interval", s.total, ms / n);
-        if (s.worstTicks)
+        std::snprintf(buf, sizeof buf, "[prof] %.1f s  game frames %u (%.1f fps)  vblanks %u (%.1f/s)  worst frame %.0f ms",
+                      seconds, s.frames, s.frames / seconds, s.vblanks, s.vblanks / seconds, s.worstTicks * ms);
+        std::string out = buf;
+        if (gs)
         {
-            char label[48];
-            std::snprintf(label, sizeof label, "worst frame %.1f", s.worstTicks * ms);
-            line(label, s.worst, ms);
+            std::snprintf(buf, sizeof buf, "  gs thread busy %.0f%%", gs * ms / (seconds * 10.0));
+            out += buf;
         }
-        for (int i = 0; i < COUNT; ++i)
-            s.total[i] = s.worst[i] = 0;
+        out += '\n';
+        for (PerThread &t : s.thread)
+        {
+            if (!t.stackTop.load(std::memory_order_acquire))
+                continue;
+            std::snprintf(buf, sizeof buf, "[prof]   %-4s thread, ms/%s:", t.name, s.frames ? "frame" : "interval (no frames)");
+            out += buf;
+            for (int i = 0; i < COUNT; ++i)
+            {
+                uint64_t total = t.acc[i].load(std::memory_order_relaxed);
+                const uint64_t since = t.last.load(std::memory_order_relaxed);
+                if (i == t.cur.load(std::memory_order_relaxed) && now > since)
+                    total += now - since; // a category still running, e.g. a long wait
+                const double v = total > t.reported[i] ? (total - t.reported[i]) * ms / n : 0;
+                if (total > t.reported[i])
+                    t.reported[i] = total;
+                if (v < 0.05)
+                    continue;
+                std::snprintf(buf, sizeof buf, "  %s %.1f", kNames[i], v);
+                out += buf;
+            }
+            out += '\n';
+        }
+        std::cerr << out;
         s.worstTicks = 0;
         s.frames = s.vblanks = 0;
     }
@@ -122,8 +166,7 @@ namespace ps2prof
         if (!s.on)
             return;
         ++s.vblanks;
-        enter(s.cur);
-        const uint64_t now = s.last;
+        const uint64_t now = ticks();
         const uint8_t *p = rdram + s.frameAddr;
         const uint32_t frame = p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24;
         if (frame != s.gameFrame)
@@ -131,13 +174,7 @@ namespace ps2prof
             s.gameFrame = frame;
             ++s.frames;
             if (now - s.frameStart > s.worstTicks)
-            {
                 s.worstTicks = now - s.frameStart;
-                for (int i = 0; i < COUNT; ++i)
-                    s.worst[i] = s.acc[i];
-            }
-            for (int i = 0; i < COUNT; ++i)
-                s.total[i] += s.acc[i], s.acc[i] = 0;
             s.frameStart = now;
         }
         const auto t = std::chrono::steady_clock::now();

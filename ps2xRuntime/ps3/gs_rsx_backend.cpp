@@ -5,6 +5,7 @@
 // present thread.
 #include "gs_rsx_backend.h"
 #include "gs_async_backend.h"
+#include "runtime/ps2_prof.h"
 #include "gs_rsx_shaders.h"
 #include "ps2_thread.h"
 #include "runtime/gs/gs_cpu_backend.h"
@@ -613,6 +614,7 @@ private:
         lastTexture = kNone;
 
         const uint64_t start = nowUs();
+        ps2prof::Scope profScope(ps2prof::TEX);
         // The opening scene's working set is about 96 MB; the RSX has 256 MB and the rest of the backend uses ~20.
         if (textureBytes > 192u * 1024 * 1024 || textures.size() > 8000)
             dropTextures();

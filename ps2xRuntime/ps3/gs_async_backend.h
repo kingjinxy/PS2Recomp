@@ -219,6 +219,7 @@ private:
     }
     void run()
     {
+        ps2prof::attach(ps2prof::GsThread, "gs", ps2prof::IDLE);
         for (;;)
         {
             const uint64_t tail = m_tail.load(std::memory_order_relaxed);
@@ -234,6 +235,7 @@ private:
                 usleep(200);
                 continue;
             }
+            ps2prof::Scope profScope(ps2prof::GS);
             Command &c = m_ring[tail % m_slots];
             switch (c.kind)
             {
