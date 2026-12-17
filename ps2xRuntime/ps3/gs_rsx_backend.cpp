@@ -407,6 +407,7 @@ public:
     explicit GSRsxBackend(const GSRegisters *regs)
     {
         g_regs = regs;
+        std::fill(pageDirty, pageDirty + kPages, true);
         gs.SetRasterThreads(1);
         c = ps3RsxContext();
         g_first = *c;
@@ -460,7 +461,14 @@ public:
         std::lock_guard<std::mutex> lock(g_lock);
         report();
         if (!lower(b))
+        {
             gs.Submit(b);
+            // The CPU renderer wrote into GS memory: textures read from there are stale.
+            const auto &x = b.state.context;
+            touch(x.frame.fbp * 32, x.frame.psm, x.frame.fbw, x.scissor.y0, x.scissor.y1 + 1 - x.scissor.y0);
+            if (!x.zbuf.zmask)
+                touch(x.zbuf.zbp * 32, GS_PSM_CT32, x.frame.fbw, x.scissor.y0, x.scissor.y1 + 1 - x.scissor.y0);
+        }
     }
     void LoadClut(const GSTex0Reg &t, const GSTexClutReg &clut) override { gs.LoadClut(t, clut); }
     void BeginTransfer(const GSTransferCommand &command) override
@@ -468,16 +476,12 @@ public:
         gs.BeginTransfer(command);
         transfer = command;
         if (command.direction == 0 || command.direction == 2)
-        {
-            uint32_t first, last;
-            pageSpan(command.bitbltbuf.dbp, command.bitbltbuf.dpsm, command.bitbltbuf.dbw, command.trxpos.dsay, command.trxreg.rrh, first, last);
-            for (uint32_t p = first; p <= last; ++p)
-                pageGen[p] = ++generation;
-        }
+            touchTransfer();
     }
     void UploadImage(const uint8_t *data, uint32_t size) override
     {
         gs.UploadImage(data, size);
+        touchTransfer(); // the data arrives after BeginTransfer, and a texture may have been hashed in between
         // An upload straight into a framebuffer page (a movie frame, a loaded picture) has to reach the surface.
         const auto &bb = transfer.bitbltbuf;
         const int t = bb.dpsm == GS_PSM_CT32 && bb.dbw == 8 && bb.dbp % 32 == 0 ? targetOf(bb.dbp / 32) : -1;
@@ -521,10 +525,7 @@ public:
     void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) override
     {
         gs.WriteVram(psm, base, bw, x, y, value);
-        uint32_t first, last;
-        pageSpan(base, psm, bw, y, 1, first, last);
-        for (uint32_t p = first; p <= last; ++p)
-            pageGen[p] = ++generation;
+        touch(base, psm, bw, y, 1);
     }
     void SnapshotVram(std::vector<uint8_t> &out) const override { gs.SnapshotVram(out); }
     GSTransferSnapshot GetTransferSnapshot() const override { return gs.GetTransferSnapshot(); }
@@ -532,7 +533,43 @@ public:
 private:
     GSCpuBackend gs;
     GSTransferCommand transfer{};
-    uint32_t pageGen[kPages] = {}, generation = 0;
+    // Textures are cached by the bytes they are decoded from. A page is hashed again only after something wrote to it.
+    uint64_t pageHash[kPages] = {};
+    bool pageDirty[kPages];
+    uint32_t generation = 1;
+    struct Last { u32 tbp0, tbw, psm, tw, th, cpsm, csm, csa, ta0, ta1, aem, generation; Axis u, v; uint64_t clut; } last{};
+    uint32_t lastTexture = kNone;
+
+    void touch(uint32_t base, uint32_t psm, uint32_t bw, uint32_t y, uint32_t h)
+    {
+        uint32_t first, end;
+        pageSpan(base, psm, bw, y, h, first, end);
+        for (uint32_t p = first; p <= end; ++p)
+            pageDirty[p] = true;
+        ++generation;
+    }
+    void touchTransfer()
+    {
+        touch(transfer.bitbltbuf.dbp, transfer.bitbltbuf.dpsm, transfer.bitbltbuf.dbw, transfer.trxpos.dsay, transfer.trxreg.rrh);
+    }
+    uint64_t contentHash(uint32_t first, uint32_t end)
+    {
+        auto mix = [](uint64_t h, uint64_t w) { h ^= w; return (h << 27 | h >> 37) * 0x9E3779B97F4A7C15ull; };
+        uint64_t all = 0;
+        for (uint32_t p = first; p <= end; ++p)
+        {
+            if (pageDirty[p])
+            {
+                uint64_t h = p, w;
+                for (uint32_t i = 0; i < 8192; i += 8)
+                    std::memcpy(&w, gs.m_vram + p * 8192 + i, 8), h = mix(h, w);
+                pageHash[p] = h;
+                pageDirty[p] = false;
+            }
+            all = mix(all, pageHash[p]);
+        }
+        return all;
+    }
     std::map<std::string, uint32_t> cache;
     size_t textureBytes = 0;
     uint64_t decodeUs = 0, primitives = 0, decoded = 0, unsupported = 0, lastReport = 0;
@@ -552,22 +589,26 @@ private:
     uint32_t decode(const GSDrawState &state, Axis u, Axis v)
     {
         const GSTex0Reg &t = state.context.tex0;
+        const Last now{t.tbp0, t.tbw, t.psm, t.tw, t.th, t.cpsm, t.csm, t.csa, state.texa.ta0, state.texa.ta1, state.texa.aem, generation, u, v, gs.m_clutGeneration};
+        if (lastTexture != kNone && !std::memcmp(&now, &last, sizeof now))
+            return lastTexture;
+        last = now;
         uint32_t clut[256] = {};
         gs.ExpandClut(state, clut);
-        uint32_t first, last, newest = 0;
-        pageSpan(t.tbp0, t.psm, t.tbw, v.lo, v.size, first, last);
-        for (uint32_t p = first; p <= last; ++p)
-            newest = std::max(newest, pageGen[p]);
+        uint32_t first, end;
+        pageSpan(t.tbp0, t.psm, t.tbw, v.lo, v.size, first, end);
+        const uint64_t content = contentHash(first, end);
         std::string key;
         auto add = [&](const void *p, size_t n) { key.append(static_cast<const char *>(p), n); };
         add(&t.tbp0, 4), add(&t.tbw, 1), add(&t.psm, 1), add(&t.tw, 1), add(&t.th, 1);
         add(&state.texa.ta0, 1), add(&state.texa.aem, 1), add(&state.texa.ta1, 1);
-        add(&u, sizeof u), add(&v, sizeof v), add(&newest, 4);
+        add(&u, sizeof u), add(&v, sizeof v), add(&content, 8);
         if (t.psm == GS_PSM_T8 || t.psm == GS_PSM_T4 || t.psm == GS_PSM_T8H || t.psm == GS_PSM_T4HL || t.psm == GS_PSM_T4HH)
             add(clut, t.psm == GS_PSM_T4 || t.psm == GS_PSM_T4HL || t.psm == GS_PSM_T4HH ? 64 : 1024);
         auto found = cache.find(key);
         if (found != cache.end())
-            return found->second;
+            return lastTexture = found->second;
+        lastTexture = kNone;
 
         const uint64_t start = nowUs();
         if (textureBytes > 96u * 1024 * 1024 || textures.size() > 8000)
@@ -581,18 +622,26 @@ private:
             cache.clear();
             textureBytes = 0;
         }
+        // Whole texels at whole coordinates: the bilinear path would fetch four and weight three of them by zero.
+        GSDrawState nearest = state;
+        nearest.linearFilter = false;
         GSMem::TexturePageCache pages;
-        auto sampler = gs.MakeTextureSampler(state, pages);
+        auto sampler = gs.MakeTextureSampler(nearest, pages);
         Tex out{u.size, v.size, u.wrap == 0 || v.wrap == 0, 0, 0};
         out.pitch = out.swizzled ? u.size * 4 : (u.size * 4 + 63) & ~63u;
         std::vector<uint32_t> texels(size_t(out.pitch / 4) * v.size);
+        std::vector<uint32_t> column(u.size);
+        for (uint32_t x = 0; x < u.size; ++x)
+            column[x] = out.swizzled ? swizzle(x, 0, u.size, v.size) : x;
         for (uint32_t y = 0; y < v.size; ++y)
+        {
+            const size_t row = out.swizzled ? swizzle(0, y, u.size, v.size) : size_t(y) * (out.pitch / 4);
             for (uint32_t x = 0; x < u.size; ++x)
             {
                 const uint32_t texel = gs.SampleTextureAxes(sampler, {int(u.lo + x), int(u.lo + x), 0}, {int(v.lo + y), int(v.lo + y), 0});
-                texels[out.swizzled ? swizzle(x, y, u.size, v.size) : size_t(y) * (out.pitch / 4) + x] =
-                    (texel & 0xFF00FF00u) | (texel & 0xFF) << 16 | (texel >> 16 & 0xFF);
+                texels[row + column[x]] = (texel & 0xFF00FF00u) | (texel & 0xFF) << 16 | (texel >> 16 & 0xFF);
             }
+        }
         if (decoded < 8)
         {
             size_t lit = 0, opaque = 0;
@@ -613,7 +662,7 @@ private:
         textureBytes += texels.size() * 4;
         ++decoded;
         decodeUs += nowUs() - start;
-        return cache[key] = textures.size() - 1;
+        return lastTexture = cache[key] = textures.size() - 1;
     }
     std::vector<void *> texturePtrs;
 

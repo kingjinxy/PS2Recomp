@@ -123,6 +123,8 @@ namespace
     std::atomic<bool> g_exit{false};
     std::atomic<bool> g_quit{false}; // ask the present thread to leave the process
 
+    std::atomic<u32> g_presentBeat{0};
+
     void sysCallback(u64 status, u64, void *)
     {
         if (status == SYSUTIL_EXIT_GAME)
@@ -159,6 +161,7 @@ namespace
         gcmResetFlipStatus();
         for (;;)
         {
+            ++g_presentBeat;
             sysUtilCheckCallback();
             if (g_quit || (g_exit && ++exitTicks > 120)) // the latter: the runtime did not stop in ~2 s
                 quitProcess();
@@ -286,6 +289,27 @@ namespace
 
 namespace
 {
+    // Quitting normally goes through the present thread. If that thread is stuck, or a quit it started does not finish,
+    // this leaves for the XMB anyway: a console that cannot quit needs a reset.
+    void quitWatchdog(void *)
+    {
+        u32 last = 0, stalled = 0, leaving = 0;
+        for (;;)
+        {
+            usleep(1000000);
+            const u32 beat = g_presentBeat;
+            stalled = beat == last ? stalled + 1 : 0;
+            last = beat;
+            leaving = g_quit || g_exit ? leaving + 1 : 0;
+            if (stalled >= 30 || leaving >= 15)
+            {
+                beacon("[ps3] watchdog: forcing the exit\n");
+                stopAudioPort();
+                lv2syscall1(22, 0); // sys_process_exit
+            }
+        }
+    }
+
     // Unattended test runs: if USRDIR/exit_after holds a number of seconds, quit to the XMB after that long.
     void exitTimer(void *arg)
     {
@@ -361,6 +385,8 @@ void InitWindow(int, int, const char *)
     sysUtilRegisterCallback(0, sysCallback, nullptr);
     sys_ppu_thread_t presenter;
     sysThreadCreate(&presenter, presentThread, nullptr, 200, 0x10000, 0, const_cast<char *>("present"));
+    sys_ppu_thread_t watchdog;
+    sysThreadCreate(&watchdog, quitWatchdog, nullptr, 50, 0x10000, 0, const_cast<char *>("quit watchdog"));
     g_windowReady = true;
 }
 
