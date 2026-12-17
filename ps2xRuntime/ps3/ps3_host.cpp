@@ -111,6 +111,7 @@ namespace
     u32 g_w = 0, g_h = 0, g_pitch = 0;
     bool g_windowReady = false;
     std::atomic<bool> g_exit{false};
+    std::atomic<bool> g_quit{false}; // ask the present thread to leave the process
 
     void sysCallback(u64 status, u64, void *)
     {
@@ -125,6 +126,20 @@ namespace
         gcmResetFlipStatus();
     }
 
+    void stopAudioPort();
+
+    // Called on the present thread, the only one that drives the RSX. Exiting the game with the audio port running
+    // and flips in flight hung the console.
+    [[noreturn]] void quitProcess()
+    {
+        beacon("[ps3] quitting\n");
+        stopAudioPort();
+        rsxFinish(g_ctx, 1);
+        usleep(500000);
+        lv2syscall1(22, 0); // sys_process_exit
+        for (;;) {}
+    }
+
     // LV2 schedules strictly by priority and the game and GS threads are CPU-bound, so the main loop can go
     // a minute without running. The XMB is drawn on flips, so flips and system events get their own thread.
     void presentThread(void *)
@@ -135,8 +150,8 @@ namespace
         for (;;)
         {
             sysUtilCheckCallback();
-            if (g_exit && ++exitTicks > 120)
-                { lv2syscall1(22, 0); } // sys_process_exit: the runtime did not stop in ~2 s
+            if (g_quit || (g_exit && ++exitTicks > 120)) // the latter: the runtime did not stop in ~2 s
+                quitProcess();
             if (g_full.load(std::memory_order_acquire))
             {
                 front ^= 1;
@@ -188,6 +203,18 @@ namespace
         return nullptr;
     }
 
+    void stopAudioPort()
+    {
+        if (!g_audioReady)
+            return;
+        g_aplay = false;
+        g_aquit = true;
+        usleep(100000); // the audio thread wakes at least every 20 ms
+        audioPortStop(g_port);
+        audioPortClose(g_port);
+        audioQuit();
+    }
+
     // ---- pad ----
     bool g_padInit = false;
     padData g_pad;
@@ -224,6 +251,10 @@ namespace
         {
             beacon("[ps3] static init\n");
             setenv("PS2X_STUB_CONTINUE", "1", 0);
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_verify", F_OK) == 0)
+                setenv("PS2X_VU_VERIFY", "1", 0);
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/auto_input", F_OK) == 0)
+                setenv("PS2X_AUTO_CROSS", "1", 0);
             // A launch from the XMB has no console: keep what the runtime prints, unbuffered so a crash loses nothing.
             if (std::freopen("/dev_hdd0/game/SH2PS3000/USRDIR/sh2.log", "w", stdout))
                 setvbuf(stdout, nullptr, _IONBF, 0);
@@ -233,6 +264,33 @@ namespace
     } g_defaultEnv __attribute__((init_priority(120))); // before the other files' static constructors
 }
 
+namespace
+{
+    // Unattended test runs: if USRDIR/exit_after holds a number of seconds, quit to the XMB after that long.
+    void exitTimer(void *arg)
+    {
+        sleep(static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg)));
+        beacon("[ps3] exit_after reached\n");
+        g_quit = true;
+        for (;;)
+            sleep(60);
+    }
+
+    void startExitTimer()
+    {
+        std::FILE *f = std::fopen("/dev_hdd0/game/SH2PS3000/USRDIR/exit_after", "r");
+        if (!f)
+            return;
+        unsigned seconds = 0;
+        if (std::fscanf(f, "%u", &seconds) == 1 && seconds > 0)
+        {
+            sys_ppu_thread_t t;
+            sysThreadCreate(&t, exitTimer, reinterpret_cast<void *>(static_cast<uintptr_t>(seconds)), 100, 0x10000, 0, const_cast<char *>("exit_after"));
+        }
+        std::fclose(f);
+    }
+}
+
 void SetConfigFlags(unsigned) {}
 void SetTargetFPS(int) {} // vsync paces the flip
 
@@ -240,6 +298,7 @@ void InitWindow(int, int, const char *)
 {
     beacon("[ps3] InitWindow\n");
     startLogStream();
+    startExitTimer();
     void *host = memalign(1024 * 1024, kHostSize);
     rsxInit(&g_ctx, kCmdSize, kHostSize, host);
     videoState state;

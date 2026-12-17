@@ -1795,8 +1795,30 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         const bool data = !std::memcmp(vuData, tr.data, 0x4000);
         const bool packets = seen.sizes == tr.sizes && seen.packets == tr.packets;
         if (!(state && data && packets) && ++bad <= 20)
-            std::cerr << "[vu1-verify] MISMATCH at entry 0x" << std::hex << entryPc << std::dec << ": state " << state
-                      << " data " << data << " packets " << packets << std::endl;
+        {
+            // The first differing word of each part, interpreter then translation. One string: other threads log too.
+            char line[512];
+            int n = std::snprintf(line, sizeof line, "[vu1-verify] MISMATCH at entry 0x%x:", entryPc);
+            auto first = [&](const char *what, const void *a, const void *b, size_t bytes)
+            {
+                for (size_t k = 0; k + 4 <= bytes; k += 4)
+                {
+                    uint32_t x, y;
+                    std::memcpy(&x, static_cast<const uint8_t *>(a) + k, 4), std::memcpy(&y, static_cast<const uint8_t *>(b) + k, 4);
+                    if (x != y)
+                    {
+                        n += std::snprintf(line + n, sizeof line - n, " %s+0x%x %08x/%08x", what, static_cast<unsigned>(k), x, y);
+                        return;
+                    }
+                }
+            };
+            first("state", &m_state, &tr.state, sizeof m_state);
+            first("data", vuData, tr.data, 0x4000);
+            first("packet", seen.packets.data(), tr.packets.data(), std::min(seen.packets.size(), tr.packets.size()));
+            if (seen.sizes != tr.sizes)
+                std::snprintf(line + n, sizeof line - n, " packets %u/%u", static_cast<unsigned>(seen.sizes.size()), static_cast<unsigned>(tr.sizes.size()));
+            std::cerr << std::string(line) + "\n";
+        }
         if (++checked % 20000 == 0)
             std::cerr << "[vu1-verify] " << checked << " runs checked, " << bad << " mismatches" << std::endl;
     }

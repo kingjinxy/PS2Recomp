@@ -667,6 +667,15 @@ namespace ps2_stubs
             return;
         }
 
+        // Unattended test runs: Cross held for 4 of every 40 reads.
+        static const bool autoCross = std::getenv("PS2X_AUTO_CROSS") != nullptr;
+        if (autoCross)
+        {
+            static unsigned n = 0;
+            if ((n++ % 40) < 4)
+                data[3] &= ~0x40;
+        }
+
         PS2_IF_AGRESSIVE_LOGS({
             if (g_padReadLogCount < 48)
             {
