@@ -3,6 +3,7 @@
 #include <bit>
 #include "ps2_endian.h"
 #include "runtime/ps2_vu1.h"
+#include "runtime/ps2_vu0_translated.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
@@ -1596,26 +1597,29 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     static const bool verify = std::getenv("PS2X_VU_VERIFY") != nullptr;
     static Vu1Translated tr, seen;
     bool verifying = false;
-    if (m_unit == Unit::VU1 && g_vu1Translated && translate)
+    const Vu1TranslatedFn hook = m_unit == Unit::VU1 ? g_vu1Translated : g_vu0Translated;
+    const uint32_t memSize = m_unit == Unit::VU1 ? 0x4000u : 0x1000u;
+    if (hook && translate)
     {
         static uint64_t runs = 0, translated = 0;
         if (++runs % 100000 == 0)
             std::cerr << "[vu1] " << runs << " runs, " << translated << " translated" << std::endl;
-        if (memory && codeSize == 0x4000 && dataSize == 0x4000 && !m_state.ebit && !m_state.haltAfterDelaySlot &&
+        if (memory && codeSize == memSize && dataSize == memSize && !m_state.ebit && !m_state.haltAfterDelaySlot &&
             !m_state.branchPending && !m_viBranchBackupValid && !pipelinesPending())
         {
             tr.state = m_state;
-            std::memcpy(tr.data, vuData, 0x4000);
+            std::memcpy(tr.data, vuData, memSize);
             tr.cycles = 0;
             tr.packets.clear(), tr.sizes.clear();
-            if (g_vu1Translated(vuCode, tr))
+            // A translation does not count cycles against the budget, so a run that would be cut off is interpreted.
+            if (hook(vuCode, tr) && tr.cycles < maxCycles)
             {
                 ++translated;
                 tr.state.cycles = m_cycle + tr.cycles;
                 if (!verify)
                 {
                     m_state = tr.state;
-                    std::memcpy(vuData, tr.data, 0x4000);
+                    std::memcpy(vuData, tr.data, memSize);
                     const uint8_t *packet = tr.packets.data();
                     for (uint32_t size : tr.sizes)
                         memory->submitGifPacket(GifPathId::Path1, packet, size), packet += size;
@@ -1792,7 +1796,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         g_vu1PacketTap = nullptr;
         static uint64_t checked = 0, bad = 0;
         const bool state = !std::memcmp(&m_state, &tr.state, sizeof m_state);
-        const bool data = !std::memcmp(vuData, tr.data, 0x4000);
+        const bool data = !std::memcmp(vuData, tr.data, memSize);
         const bool packets = seen.sizes == tr.sizes && seen.packets == tr.packets;
         if (!(state && data && packets) && ++bad <= 20)
         {
@@ -1813,7 +1817,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
                 }
             };
             first("state", &m_state, &tr.state, sizeof m_state);
-            first("data", vuData, tr.data, 0x4000);
+            first("data", vuData, tr.data, memSize);
             first("packet", seen.packets.data(), tr.packets.data(), std::min(seen.packets.size(), tr.packets.size()));
             if (seen.sizes != tr.sizes)
                 std::snprintf(line + n, sizeof line - n, " packets %u/%u", static_cast<unsigned>(seen.sizes.size()), static_cast<unsigned>(tr.sizes.size()));
