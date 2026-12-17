@@ -613,17 +613,9 @@ private:
         lastTexture = kNone;
 
         const uint64_t start = nowUs();
-        if (textureBytes > 96u * 1024 * 1024 || textures.size() > 8000)
-        {
-            flushBatch();
-            waitIdle();
-            for (void *p : texturePtrs)
-                rsxFree(p);
-            textures.clear();
-            texturePtrs.clear();
-            cache.clear();
-            textureBytes = 0;
-        }
+        // The opening scene's working set is about 96 MB; the RSX has 256 MB and the rest of the backend uses ~20.
+        if (textureBytes > 192u * 1024 * 1024 || textures.size() > 8000)
+            dropTextures();
         // Whole texels at whole coordinates: the bilinear path would fetch four and weight three of them by zero.
         GSDrawState nearest = state;
         nearest.linearFilter = false;
@@ -654,6 +646,11 @@ private:
         void *p = rsxMemalign(128, texels.size() * 4);
         if (!p)
         {
+            dropTextures();
+            p = rsxMemalign(128, texels.size() * 4);
+        }
+        if (!p)
+        {
             std::cerr << "[rsx] out of texture memory" << std::endl;
             return kNone;
         }
@@ -667,6 +664,18 @@ private:
         return lastTexture = cache[key] = textures.size() - 1;
     }
     std::vector<void *> texturePtrs;
+
+    void dropTextures()
+    {
+        flushBatch();
+        waitIdle(); // nothing queued on the RSX may still read them
+        for (void *p : texturePtrs)
+            rsxFree(p);
+        textures.clear();
+        texturePtrs.clear();
+        cache.clear();
+        textureBytes = 0;
+    }
 
     bool lower(const GSPrimitiveBatch &b)
     {
