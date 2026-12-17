@@ -1,3 +1,4 @@
+#include "runtime/ps2_vif_thread.h"
 #include "Common.h"
 #include "ps2_endian.h"
 #include "GS.h"
@@ -137,6 +138,7 @@ namespace ps2_stubs
                 return;
             }
 
+            ps2vif::idle();
             runtime->gs().writeRegister(static_cast<uint8_t>(clear.testa.reg & 0xFFu), clear.testa.value);
             runtime->gs().writeRegister(static_cast<uint8_t>(clear.prim.reg & 0xFFu), clear.prim.value);
             runtime->gs().writeRegister(static_cast<uint8_t>(clear.rgbaq.reg & 0xFFu), clear.rgbaq.value);
@@ -788,6 +790,7 @@ namespace ps2_stubs
         mem.processPendingTransfers();
 
         ps2TraceGuestRangeWrite(rdram, dstAddr, totalImageBytes, "sceGsExecStoreImage", ctx);
+        ps2vif::idle();
         runtime->gs().consumeLocalToHostBytes(dst, totalImageBytes);
         runtime->guestFree(pktAddr);
 
@@ -1221,7 +1224,7 @@ namespace ps2_stubs
             if (sendsClear && hasSeededGsClearPacket(db.clear0))
             {
                 const uint32_t clearContext = static_cast<uint32_t>((db.clear0.prim.value >> 9) & 0x1u);
-                runtime->gs().clearFramebufferContext(clearContext, static_cast<uint32_t>(db.clear0.rgbaq.value));
+                ps2vif::idle(), runtime->gs().clearFramebufferContext(clearContext, static_cast<uint32_t>(db.clear0.rgbaq.value));
             }
             if (sendsClear)
                 applyGsClearPacket(runtime, db.clear0);
@@ -1233,7 +1236,7 @@ namespace ps2_stubs
             if (sendsClear && hasSeededGsClearPacket(db.clear1))
             {
                 const uint32_t clearContext = static_cast<uint32_t>((db.clear1.prim.value >> 9) & 0x1u);
-                runtime->gs().clearFramebufferContext(clearContext, static_cast<uint32_t>(db.clear1.rgbaq.value));
+                ps2vif::idle(), runtime->gs().clearFramebufferContext(clearContext, static_cast<uint32_t>(db.clear1.rgbaq.value));
             }
             if (sendsClear)
                 applyGsClearPacket(runtime, db.clear1);

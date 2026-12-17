@@ -1,3 +1,4 @@
+#include "runtime/ps2_vif_thread.h"
 #include <algorithm>
 #include <bit>
 #include "ps2_endian.h"
@@ -1983,6 +1984,7 @@ namespace
     {
         if (!runtime || !pairs || !runtime->syncCoreSubsystems())
             return;
+        ps2vif::idle();
         for (size_t i = 0; i < pairCount; ++i)
         {
             runtime->gs().writeRegister(static_cast<uint8_t>(pairs[i].reg & 0xFFu), pairs[i].value);

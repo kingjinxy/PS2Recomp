@@ -1595,7 +1595,8 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
     static const bool translate = !std::getenv("PS2X_VU_INTERPRET");
     static const bool verify = std::getenv("PS2X_VU_VERIFY") != nullptr;
-    static Vu1Translated tr, seen;
+    static Vu1Translated trs[2], seens[2]; // per unit: VU0 and VU1 can run at the same time
+    Vu1Translated &tr = trs[m_unit == Unit::VU1], &seen = seens[m_unit == Unit::VU1];
     bool verifying = false;
     const Vu1TranslatedFn hook = m_unit == Unit::VU1 ? g_vu1Translated : g_vu0Translated;
     const uint32_t memSize = m_unit == Unit::VU1 ? 0x4000u : 0x1000u;

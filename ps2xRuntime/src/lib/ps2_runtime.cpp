@@ -8,6 +8,11 @@
 #include <set>
 #include <unordered_map>
 #include "ps2_runtime.h"
+#include "runtime/ps2_vif_thread.h"
+#include <unistd.h>
+#ifdef PS2X_PLATFORM_PS3
+void ps3RequestQuit(); // ps3_host.cpp
+#endif
 #include "ps2_log.h"
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
@@ -766,6 +771,15 @@ bool PS2Runtime::syncCoreSubsystems()
     m_memory.setGifArbiter(&m_gifArbiter);
     m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
                                  {
+                                     // On the VIF thread there is no EE context to read or report into (see ps2_vif_thread.h).
+                                     if (ps2vif::worker && ps2vif::worker->busy())
+                                     {
+                                         m_vu1.state().dBitEnabled = m_vu1.state().tBitEnabled = false;
+                                         m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                   m_gs, &m_memory, startPC, top, itop, 65536);
+                                         return;
+                                     }
                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                      if (!cpuContext)
                                      {
@@ -795,6 +809,15 @@ bool PS2Runtime::syncCoreSubsystems()
                                                             resume ? m_vu0.state().pc : startPC); });
     m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
                                  {
+                                     // On the VIF thread there is no EE context to read or report into (see ps2_vif_thread.h).
+                                     if (ps2vif::worker && ps2vif::worker->busy())
+                                     {
+                                         m_vu1.state().dBitEnabled = m_vu1.state().tBitEnabled = false;
+                                         m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                  m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                  m_gs, &m_memory, top, itop, 65536);
+                                         return;
+                                     }
                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                      if (!cpuContext)
                                      {
@@ -2545,9 +2568,22 @@ void PS2Runtime::run()
     // Rasterize on a GS thread so the EE keeps running while primitives are drawn; PS2X_GS_ASYNC=0 keeps
     // drawing on the game thread.
     {
+        const GSRegisters *displayRegs = &m_memory.gs();
+#ifdef PS2X_PLATFORM_PS3
+        if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vif_async", F_OK) == 0)
+            displayRegs = ps2vif::start(displayRegs, ps3RequestQuit);
+#else
+        if (std::getenv("PS2X_VIF_ASYNC"))
+            displayRegs = ps2vif::start(displayRegs, [] { std::abort(); });
+#endif
+        if (ps2vif::worker)
+            ps2vif::worker->fbrst = [this]() {
+                R5900Context *ctx = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+                return (ctx ? ctx : &m_cpuContext)->vu0_fbrst;
+            };
         const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
 #ifdef PS2X_PLATFORM_PS3
-        if (auto rsx = ps3MakeRsxBackend(&m_memory.gs()))
+        if (auto rsx = ps3MakeRsxBackend(displayRegs))
             m_gs.setRasterBackend(std::move(rsx));
         else
 #endif
@@ -2555,7 +2591,7 @@ void PS2Runtime::run()
         {
             auto backend = std::make_unique<GSCpuBackend>();
             backend->SetAsync(true);
-            backend->SetDisplayRegisters(&m_memory.gs());
+            backend->SetDisplayRegisters(displayRegs);
             const char *captureDir = std::getenv("PS2X_GSCAP");
             const char *captureFrames = std::getenv("PS2X_GSCAP_FRAMES");
             if (captureDir && captureFrames)
