@@ -105,6 +105,16 @@ namespace
     constexpr u32 kHostSize = 1024 * 1024;
 
     gcmContextData *g_ctx = nullptr;
+    bool g_rsx = false; // USRDIR/rsx: the GS draws on the RSX, and g_show puts its picture into the back buffer
+    std::atomic<void (*)(u32, u32, u32, void (*)())> g_show{nullptr};
+    int g_front = 0;
+    void queueFlip()
+    {
+        gcmSetFlip(g_ctx, g_front);
+        rsxFlushBuffer(g_ctx);
+        gcmSetWaitFlip(g_ctx);
+    }
+    u32 g_fbOff[2] = {};
     u32 *g_fb[2] = {};
     u32 *g_stage = nullptr;           // main loop draws here; the present thread copies it out
     std::atomic<bool> g_full{false}; // g_stage holds a finished frame not yet copied
@@ -152,6 +162,16 @@ namespace
             sysUtilCheckCallback();
             if (g_quit || (g_exit && ++exitTicks > 120)) // the latter: the runtime did not stop in ~2 s
                 quitProcess();
+            if (g_rsx && !g_show.load())
+                { usleep(5000); continue; } // the GS backend is still setting up the RSX
+            if (auto show = g_show.load())
+            {
+                g_front ^= 1;
+                show(g_fbOff[g_front], g_w, g_h, queueFlip);
+                g_full.store(false, std::memory_order_release);
+                waitFlip();
+                continue;
+            }
             if (g_full.load(std::memory_order_acquire))
             {
                 front ^= 1;
@@ -291,6 +311,9 @@ namespace
     }
 }
 
+gcmContextData *ps3RsxContext() { return g_rsx ? g_ctx : nullptr; }
+void ps3RsxSetShow(void (*show)(u32, u32, u32, void (*)())) { g_show = show; }
+
 void SetConfigFlags(unsigned) {}
 void SetTargetFPS(int) {} // vsync paces the flip
 
@@ -299,8 +322,10 @@ void InitWindow(int, int, const char *)
     beacon("[ps3] InitWindow\n");
     startLogStream();
     startExitTimer();
-    void *host = memalign(1024 * 1024, kHostSize);
-    rsxInit(&g_ctx, kCmdSize, kHostSize, host);
+    g_rsx = access("/dev_hdd0/game/SH2PS3000/USRDIR/rsx", F_OK) == 0;
+    const u32 hostSize = g_rsx ? 8 * 1024 * 1024 : kHostSize;
+    void *host = memalign(1024 * 1024, hostSize);
+    rsxInit(&g_ctx, g_rsx ? 0x400000 : kCmdSize, hostSize, host);
     videoState state;
     videoGetState(0, 0, &state);
     // Testing: 720x480 (the PS2's NTSC line count), if the display takes it; otherwise whatever mode is set.
@@ -329,6 +354,7 @@ void InitWindow(int, int, const char *)
         u32 off = 0;
         gcmAddressToOffset(g_fb[i], &off);
         gcmSetDisplayBuffer(i, off, g_pitch, g_w, g_h);
+        g_fbOff[i] = off;
         std::memset(g_fb[i], 0, g_pitch * g_h);
     }
     g_stage = static_cast<u32 *>(std::calloc(g_h, g_pitch));

@@ -1,0 +1,767 @@
+// Draws the game's primitives on the RSX. Wraps the CPU backend, which still owns GS local memory: uploads, palettes
+// and texture decoding happen there. The three framebuffer pages the game draws into (0, 128, 256) are RSX surfaces.
+// The draw conversion is the one checked against recorded frames on hardware (tools/ps3-rsx-test).
+// All RSX commands are issued under g_lock: draws from the GS caller's thread, the display pass from the host's
+// present thread.
+#include "gs_rsx_backend.h"
+#include "gs_rsx_shaders.h"
+#include "ps2_thread.h"
+#include "runtime/gs/gs_cpu_backend.h"
+#include "runtime/ps2_memory.h"
+#include <malloc.h>
+#include <unistd.h>
+#include <sys/time.h>
+#include <algorithm>
+#include <cstring>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+#include <rsx/rsx.h>
+
+gcmContextData *ps3RsxContext();                       // ps3_host.cpp; nullptr unless enabled
+// show draws the picture into the given buffer and then calls flip, all while no other thread issues RSX commands
+void ps3RsxSetShow(void (*show)(u32 colorOffset, u32 width, u32 height, void (*flip)()));
+
+namespace
+{
+    enum Blend : uint32_t { Off, SrcAlpha, Fix, InvFix, FixAdd, DstAlphaAdd, FixSub };
+    struct State
+    {
+        uint32_t target, texture, x0, y0, x1, y1, ztest, zwrite, blend, fix, atest, aref, mask, linear, wrapS, wrapT, date;
+    };
+    struct Tex { u32 w, h, swizzled, offset, pitch; };
+    constexpr uint32_t kNone = 0xFFFFFFFFu, kTarget = 0x80000000u;
+    constexpr u32 T = 512, kVertexCap = 96 * 1024, kScratch = 3;
+
+    std::mutex g_lock;
+    gcmContextData *c;
+    gcmContextData g_first;
+    void *targetPtr[4], *fpCode[2];
+    u32 targetOff[4], depthOff, fpOff[2], vertOff;
+    float *verts;          // kVertexCap vertices of 20 floats in RSX memory, then 12 for the two fixed quads
+    u32 vertUsed, batchFirst;
+    State batch;
+    bool batchOpen;
+    u32 bound = kNone;
+    bool dateRun;
+    const GSRegisters *g_regs;
+    rsxFragmentProgram *fp[2] = {(rsxFragmentProgram *)textured_bin, (rsxFragmentProgram *)flat_bin};
+
+    uint64_t nowUs()
+    {
+        timeval tv;
+        gettimeofday(&tv, nullptr);
+        return uint64_t(tv.tv_sec) * 1000000 + tv.tv_usec;
+    }
+
+    void waitIdle()
+    {
+        static u32 ref = 1000;
+        rsxSetReferenceCommand(c, ++ref);
+        rsxFlushBuffer(c);
+        volatile gcmControlRegister *r = gcmGetControlRegister();
+        for (uint64_t t = nowUs(); r->ref != ref; usleep(100))
+            if (nowUs() - t > 5000000)
+            {
+                std::cerr << "[rsx] the RSX stopped responding" << std::endl;
+                t = nowUs();
+            }
+    }
+
+    // librsx's own wrap at the end of the command buffer deadlocks on hardware, so wrap before it gets there.
+    void wrapEarly()
+    {
+        u32 start, at;
+        gcmAddressToOffset(g_first.begin, &start);
+        gcmAddressToOffset(c->current, &at);
+        if (at < start + 0x300000)
+            return;
+        waitIdle();
+        rsxSetJumpCommand(c, start);
+        c->begin = g_first.begin;
+        c->end = g_first.end;
+        c->current = g_first.begin;
+        rsxFlushBuffer(c);
+        volatile gcmControlRegister *r = gcmGetControlRegister();
+        while (r->get != start)
+            usleep(100);
+        bound = kNone;
+    }
+
+    void surface(u32 color, u32 depth, int w, int h)
+    {
+        gcmSurface s;
+        std::memset(&s, 0, sizeof s);
+        s.type = GCM_SURFACE_TYPE_LINEAR;
+        s.colorFormat = GCM_SURFACE_A8R8G8B8;
+        s.colorTarget = GCM_SURFACE_TARGET_0;
+        s.colorOffset[0] = color;
+        for (int i = 0; i < 4; ++i)
+            s.colorPitch[i] = i ? 64 : w * 4;
+        s.depthFormat = GCM_SURFACE_ZETA_Z24S8;
+        s.depthOffset = depth;
+        s.depthPitch = 1280 * 4;
+        s.width = w;
+        s.height = h;
+        rsxSetSurface(c, &s);
+        float scale[4] = {w / 2.0f, -h / 2.0f, 0.5f, 0}, offset[4] = {w / 2.0f, h / 2.0f, 0.5f, 0};
+        rsxSetViewport(c, 0, 0, w, h, 0.0f, 1.0f, scale, offset);
+        for (int i = 0; i < 8; ++i)
+            rsxSetViewportClip(c, i, w, h);
+        rsxSetZMinMaxControl(c, 0, 1, 1);
+        rsxSetUserClipPlaneControl(c, 0, 0, 0, 0, 0, 0);
+        rsxSetColorMaskMrt(c, 0);
+        rsxSetShadeModel(c, GCM_SHADE_MODEL_SMOOTH);
+    }
+
+    std::vector<Tex> textures;
+
+    void draw(const State &d, u32 first, u32 count)
+    {
+        static const u32 func[8] = {0x200, 0x207, 0x201, 0x203, 0x202, 0x206, 0x204, 0x205};
+        static const u32 depth[4] = {0x200, 0x207, 0x206, 0x204};
+        const int program = d.texture == kNone;
+        rsxLoadFragmentProgramLocation(c, fp[program], fpOff[program], GCM_LOCATION_RSX);
+        if (d.texture != kNone)
+        {
+            gcmTexture t;
+            std::memset(&t, 0, sizeof t);
+            t.mipmap = 1;
+            t.dimension = GCM_TEXTURE_DIMS_2D;
+            t.remap = 0xaae4;
+            t.depth = 1;
+            t.location = GCM_LOCATION_RSX;
+            if (d.texture & kTarget)
+                t.format = 0xa5, t.width = T, t.height = T, t.pitch = T * 4, t.offset = targetOff[d.texture & 3];
+            else
+            {
+                const Tex &x = textures[d.texture];
+                t.format = x.swizzled ? 0x85 : 0xa5;
+                t.width = x.w, t.height = x.h, t.pitch = x.pitch, t.offset = x.offset;
+            }
+            rsxInvalidateTextureCache(c, GCM_INVALIDATE_TEXTURE);
+            rsxLoadTexture(c, 0, &t);
+            rsxTextureControl(c, 0, GCM_TRUE, 0, 0, GCM_TEXTURE_MAX_ANISO_1);
+            const int f = d.linear ? GCM_TEXTURE_LINEAR : GCM_TEXTURE_NEAREST;
+            rsxTextureFilter(c, 0, 0, f, f, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+            rsxTextureWrapMode(c, 0, d.wrapS ? GCM_TEXTURE_CLAMP_TO_EDGE : 1, d.wrapT ? GCM_TEXTURE_CLAMP_TO_EDGE : 1,
+                               GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+        }
+        rsxSetScissor(c, d.x0, d.y0, d.x1 + 1 - d.x0, d.y1 + 1 - d.y0);
+        rsxSetDepthTestEnable(c, GCM_TRUE);
+        rsxSetDepthFunc(c, depth[d.ztest]);
+        rsxSetDepthWriteEnable(c, d.zwrite);
+        rsxSetAlphaTestEnable(c, d.atest != 1);
+        rsxSetAlphaFunc(c, func[d.atest], d.aref);
+        rsxSetColorMask(c, (d.mask & 1 ? GCM_COLOR_MASK_R : 0) | (d.mask & 2 ? GCM_COLOR_MASK_G : 0) |
+                           (d.mask & 4 ? GCM_COLOR_MASK_B : 0) | (d.mask & 8 ? GCM_COLOR_MASK_A : 0));
+        static const u16 src[7] = {1, 0x302, 0x8003, 0x8004, 0x8003, 0x304, 0x8003};
+        static const u16 dst[7] = {0, 0x303, 0x8004, 0x8003, 1, 1, 1};
+        rsxSetBlendEquation(c, d.blend == FixSub ? 0x800b : 0x8006, 0x8006);
+        rsxSetBlendEnable(c, d.blend != Off);
+        rsxSetBlendFunc(c, src[d.blend], dst[d.blend], d.blend == SrcAlpha ? 0x8003 : 1, 0);
+        rsxSetBlendColor(c, d.fix << 24, d.fix << 24);
+        rsxSetStencilTestEnable(c, d.date != 0);
+        rsxSetStencilFunc(c, d.date == 2 ? 0x207 : 0x202, d.date == 2 ? 1 : 0, 0xff);
+        rsxSetStencilOp(c, 0x1e00, 0x1e00, d.date == 2 ? 0x1e01 : 0x1e02);
+        rsxDrawVertexArray(c, GCM_TYPE_TRIANGLES, first, count);
+    }
+
+    void bind(u32 target)
+    {
+        if (bound != target)
+            surface(targetOff[bound = target], depthOff, T, T);
+    }
+
+    void bindPrograms();
+
+    void flushBatch()
+    {
+        if (!batchOpen)
+            return;
+        batchOpen = false;
+        if (vertUsed == batchFirst)
+            return;
+        wrapEarly();
+        if (batch.date && !dateRun)
+        {
+            // Stencil = bit 7 of the target's alpha, built from a copy: a target cannot be sampled while drawn into.
+            const State copy{kScratch, kTarget | batch.target, 0, 0, T - 1, T - 1, 1, 0, 0, 0, 1, 0, 15, 0, 1, 1, 0};
+            const State mark{batch.target, kTarget | kScratch, 0, 0, T - 1, T - 1, 1, 0, 0, 0, 5, 128, 0, 0, 1, 1, 2};
+            bind(kScratch);
+            draw(copy, kVertexCap, 6);
+            bind(batch.target);
+            rsxSetStencilMask(c, 0xff);
+            rsxSetClearDepthStencil(c, 0);
+            rsxClearSurface(c, GCM_CLEAR_S);
+            draw(mark, kVertexCap, 6);
+        }
+        {
+            static int told = 0;
+            if (told < 16 && batch.texture < kTarget)
+            {
+                const float *v = verts + size_t(batchFirst) * 20;
+                std::cerr << "[rsx] batch " << told++ << ": target " << batch.target << " tex " << std::hex << batch.texture << std::dec
+                          << " scissor " << batch.x0 << "," << batch.y0 << "-" << batch.x1 << "," << batch.y1 << " ztest " << batch.ztest
+                          << " blend " << batch.blend << " atest " << batch.atest << " mask " << batch.mask << " verts " << vertUsed - batchFirst
+                          << " v0 " << v[0] << " " << v[1] << " " << v[2] << " mul " << v[16] << " " << v[17] << " " << v[18] << " " << v[19] << std::endl;
+            }
+        }
+        dateRun = batch.date != 0;
+        bind(batch.target);
+        bindPrograms();
+        rsxInvalidateVertexCache(c);
+        draw(batch, batchFirst, vertUsed - batchFirst);
+        rsxFlushBuffer(c);
+        {
+            static int checked = 0;
+            if (checked < 16 && batch.texture < kTarget)
+            {
+                ++checked;
+                waitIdle();
+                const volatile u32 *px = static_cast<volatile u32 *>(targetPtr[batch.target]);
+                unsigned lit = 0;
+                for (u32 y = 0; y < 448; y += 8)
+                    for (u32 x = 0; x < T; x += 8)
+                        lit += (px[y * T + x] & 0xFFFFFF) != 0;
+                std::cerr << "[rsx]   after it: " << lit << " of 3584 sampled pixels are not black" << std::endl;
+            }
+        }
+    }
+
+    void quad(float *out, float l, float r, float t, float b, float vMax)
+    {
+        const float xs[6] = {l, r, l, l, r, r}, ys[6] = {t, t, b, b, t, b}, us[6] = {0, 1, 0, 0, 1, 1}, vs[6] = {0, 0, vMax, vMax, 0, vMax};
+        for (int i = 0; i < 6; ++i)
+        {
+            const float v[20] = {xs[i], ys[i], -1, 1, us[i], vs[i], 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1};
+            std::memcpy(out + i * 20, v, sizeof v);
+        }
+    }
+
+    void bindPrograms()
+    {
+        rsxVertexProgram *vp = (rsxVertexProgram *)vp_bin;
+        void *code;
+        u32 size;
+        rsxVertexProgramGetUCode(vp, &code, &size);
+        rsxLoadVertexProgram(c, vp, code);
+        static const u8 attribs[5] = {0, 8, 9, 10, 11};
+        for (int a = 0; a < 5; ++a)
+            rsxBindVertexArrayAttrib(c, attribs[a], 0, vertOff + a * 16, 80, 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxSetCullFaceEnable(c, GCM_FALSE);
+    }
+
+    // USRDIR/rsx_dump: every 30 s the three surfaces are saved (512x512 ARGB each) as rsx_dump_<n>.raw, for checking.
+    void dumpSurfaces(uint64_t dispfb)
+    {
+        static const bool on = access("/dev_hdd0/game/SH2PS3000/USRDIR/rsx_dump", F_OK) == 0;
+        static uint64_t next = 0;
+        static int n = 0;
+        if (!on || nowUs() < next || n >= 12)
+            return;
+        next = nowUs() + 30000000;
+        waitIdle();
+        std::vector<uint8_t> copy(3 * T * T * 4);
+        for (int i = 0; i < 3; ++i)
+            std::memcpy(copy.data() + i * T * T * 4, targetPtr[i], T * T * 4);
+        const std::string path = "/dev_hdd0/game/SH2PS3000/USRDIR/rsx_dump_" + std::to_string(n) + ".raw";
+        if (std::FILE *f = std::fopen(path.c_str(), "wb"))
+        {
+            std::fwrite(copy.data(), 1, copy.size(), f);
+            std::fclose(f);
+        }
+        std::cerr << "[rsx] dump " << n++ << ": pmode " << std::hex << g_regs->pmode << " dispfb1 " << g_regs->dispfb1
+                  << " dispfb2 " << g_regs->dispfb2 << " showing page " << std::dec << (dispfb & 0x1FF) << std::endl;
+    }
+
+    void selfTest(const char *when)
+    {
+        auto pixel = [] { waitIdle(); return static_cast<unsigned>(static_cast<volatile u32 *>(targetPtr[3])[256 * T + 256]); };
+        bound = kNone;
+        bind(kScratch);
+        rsxSetScissor(c, 0, 0, T, T);
+        rsxSetColorMask(c, GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B | GCM_COLOR_MASK_A);
+        rsxSetClearColor(c, 0xFF00FF00u);
+        rsxClearSurface(c, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A);
+        const unsigned cleared = pixel();
+        const State flat{kScratch, kNone, 0, 0, T - 1, T - 1, 1, 0, 0, 0, 1, 0, 15, 0, 0, 0, 0};
+        rsxInvalidateVertexCache(c);
+        draw(flat, kVertexCap, 6);
+        const unsigned same = pixel();
+        bindPrograms();
+        rsxInvalidateVertexCache(c);
+        draw(flat, kVertexCap, 6);
+        std::cerr << "[rsx] self-test " << when << ": clear " << std::hex << cleared << " (want ff00ff00), quad " << same
+                  << " (want ffffffff), quad after rebinding " << pixel() << std::dec << std::endl;
+        auto attempt = [&](const char *name, u32 texture, u32 ztest, float z, u32 atest)
+        {
+            bind(kScratch);
+            rsxSetScissor(c, 0, 0, T, T);
+            rsxSetColorMask(c, GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B | GCM_COLOR_MASK_A);
+            rsxSetClearColor(c, 0xFF00FF00u);
+            rsxSetDepthWriteEnable(c, GCM_TRUE);
+            rsxSetClearDepthStencil(c, 0);
+            rsxClearSurface(c, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A | GCM_CLEAR_Z | GCM_CLEAR_S);
+            waitIdle();
+            quad(verts, -1, 1, 1, -1, 1);
+            for (int i = 0; i < 6; ++i)
+                verts[i * 20 + 2] = z;
+            const State st{kScratch, texture, 0, 0, T - 1, T - 1, ztest, 0, 0, 0, atest, 0, 15, 0, 0, 0, 0};
+            rsxInvalidateVertexCache(c);
+            draw(st, 0, 6);
+            std::cerr << "[rsx] self-test " << name << ": " << std::hex << pixel() << std::dec << std::endl;
+        };
+        void *blue = rsxMemalign(128, 64 * 64 * 4);
+        for (int i = 0; i < 64 * 64; ++i)
+            static_cast<u32 *>(blue)[i] = 0xFF0000FFu;
+        Tex t{64, 64, 0, 0, 256};
+        rsxAddressToOffset(blue, &t.offset);
+        textures.push_back(t);
+        t.swizzled = 1;
+        textures.push_back(t);
+        attempt("flat, z always, near", kNone, 1, -1.0f, 1);
+        attempt("flat, z always, far", kNone, 1, 0.9999f, 1);
+        attempt("flat, z gequal, far", kNone, 2, 0.9999f, 1);
+        attempt("flat, z gequal, middle", kNone, 2, 0.0f, 1);
+        attempt("flat, alpha test > 0", kNone, 1, -1.0f, 6);
+        attempt("texture linear", 0, 1, -1.0f, 1);
+        attempt("texture swizzled", 1, 1, -1.0f, 1);
+        textures.clear();
+        rsxFree(blue);
+        bound = kNone;
+    }
+
+    // Called by the host's present thread before each flip.
+    void show(u32 colorOffset, u32 width, u32 height, void (*flip)())
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        flushBatch();
+        wrapEarly();
+        const uint64_t dispfb = g_regs->pmode & 2 ? g_regs->dispfb2 : g_regs->dispfb1;
+        const u32 page = dispfb & 0x1FF, target = page == 128 ? 1 : page == 256 ? 2 : 0;
+        static int shows = 0;
+        if (++shows == 30)
+            selfTest("after 30 flips");
+        bindPrograms(); // a flip leaves the vertex program or array bindings unusable
+        dumpSurfaces(dispfb);
+        surface(colorOffset, depthOff, width, height);
+        bound = kNone;
+        const State s{kNone, kTarget | target, 0, 0, width - 1, height - 1, 1, 0, 0, 0, 1, 0, 15, 0, 1, 1, 0};
+        rsxInvalidateVertexCache(c);
+        draw(s, kVertexCap + 6, 6);
+        flip();
+        bound = kNone;
+    }
+
+    int targetOf(uint32_t page) { return page == 0 ? 0 : page == 128 ? 1 : page == 256 ? 2 : -1; }
+
+    uint32_t swizzle(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+    {
+        uint32_t out = 0, bit = 0;
+        for (uint32_t m = 1; m < w || m < h; m <<= 1)
+        {
+            if (m < w)
+                out |= (x & m ? 1u : 0u) << bit++;
+            if (m < h)
+                out |= (y & m ? 1u : 0u) << bit++;
+        }
+        return out;
+    }
+
+    struct Axis { uint32_t lo, size, wrap; };
+    Axis axisOf(uint32_t mode, uint32_t minv, uint32_t maxv, uint32_t size)
+    {
+        if (mode == 0)
+            return {0, size, 0};
+        if (mode == 2 && maxv >= minv)
+        {
+            maxv = std::min(maxv, size - 1);
+            minv = std::min(minv, maxv);
+            return {minv, maxv - minv + 1, 1};
+        }
+        return {0, size, mode == 3 ? 0u : 1u};
+    }
+
+    constexpr uint32_t kPages = 512; // 4 MB of GS memory in 8 KB pages
+    uint32_t pageBits(uint32_t psm)
+    {
+        return psm == GS_PSM_T4 ? 4 : psm == GS_PSM_T8 ? 8 : psm == GS_PSM_CT16 || psm == GS_PSM_CT16S ? 16 : 32;
+    }
+    // The pages a w x h rectangle at (0, y) may touch, rounded outward.
+    void pageSpan(uint32_t base, uint32_t psm, uint32_t bw, uint32_t y, uint32_t h, uint32_t &first, uint32_t &last)
+    {
+        const uint32_t rowBytes = std::max(1u, bw) * 64 * pageBits(psm) / 8;
+        first = (base * 256 + (y & ~127u) * rowBytes) / 8192;
+        last = (base * 256 + ((y + h + 127) & ~127u) * rowBytes - 1) / 8192;
+        first = std::min(first, kPages - 1);
+        last = std::min(last, kPages - 1);
+    }
+}
+
+class GSRsxBackend final : public GSRasterBackend
+{
+public:
+    explicit GSRsxBackend(const GSRegisters *regs)
+    {
+        g_regs = regs;
+        gs.SetRasterThreads(1);
+        c = ps3RsxContext();
+        g_first = *c;
+        for (int i = 0; i < 4; ++i)
+        {
+            targetPtr[i] = rsxMemalign(128, T * T * 4);
+            std::memset(targetPtr[i], 0, T * T * 4);
+            rsxAddressToOffset(targetPtr[i], &targetOff[i]);
+        }
+        rsxAddressToOffset(rsxMemalign(128, 1280 * 1088 * 4), &depthOff);
+        verts = static_cast<float *>(rsxMemalign(128, (kVertexCap + 12) * 80));
+        rsxAddressToOffset(verts, &vertOff);
+        quad(verts + kVertexCap * 20, -1, 1, 1, -1, 1);
+        // 512x448 shown as 640x448 on the 720x480 screen: the 4:3 picture the game draws for.
+        quad(verts + (kVertexCap + 6) * 20, -640.0f / 720, 640.0f / 720, 448.0f / 480, -448.0f / 480, 448.0f / 512);
+        for (int i = 0; i < 2; ++i)
+        {
+            void *code;
+            u32 size;
+            fp[i]->fp_control |= 0x40; // 32-bit outputs
+            rsxFragmentProgramGetUCode(fp[i], &code, &size);
+            fpCode[i] = rsxMemalign(256, size);
+            std::memcpy(fpCode[i], code, size);
+            rsxAddressToOffset(fpCode[i], &fpOff[i]);
+        }
+        bindPrograms();
+        // The depth buffer (and the RSX's coarse depth cull memory) must be cleared once, or every pixel is rejected.
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            bind(0);
+            rsxSetScissor(c, 0, 0, T, T);
+            rsxSetDepthWriteEnable(c, GCM_TRUE);
+            rsxSetStencilMask(c, 0xff);
+            rsxSetClearDepthStencil(c, 0);
+            rsxClearSurface(c, GCM_CLEAR_Z | GCM_CLEAR_S);
+            waitIdle();
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            selfTest("at startup");
+        }
+        ps3RsxSetShow(show);
+        std::cerr << "[rsx] drawing on the RSX" << std::endl;
+    }
+
+    void Initialize(uint8_t *vram, uint32_t size) override { gs.Initialize(vram, size); }
+    void Reset() override { gs.Reset(); }
+
+    void Submit(const GSPrimitiveBatch &b) override
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        report();
+        if (!lower(b))
+            gs.Submit(b);
+    }
+    void LoadClut(const GSTex0Reg &t, const GSTexClutReg &clut) override { gs.LoadClut(t, clut); }
+    void BeginTransfer(const GSTransferCommand &command) override
+    {
+        gs.BeginTransfer(command);
+        transfer = command;
+        if (command.direction == 0 || command.direction == 2)
+        {
+            uint32_t first, last;
+            pageSpan(command.bitbltbuf.dbp, command.bitbltbuf.dpsm, command.bitbltbuf.dbw, command.trxpos.dsay, command.trxreg.rrh, first, last);
+            for (uint32_t p = first; p <= last; ++p)
+                pageGen[p] = ++generation;
+        }
+    }
+    void UploadImage(const uint8_t *data, uint32_t size) override
+    {
+        gs.UploadImage(data, size);
+        // An upload straight into a framebuffer page (a movie frame, a loaded picture) has to reach the surface.
+        const auto &bb = transfer.bitbltbuf;
+        const int t = bb.dpsm == GS_PSM_CT32 && bb.dbw == 8 && bb.dbp % 32 == 0 ? targetOf(bb.dbp / 32) : -1;
+        if (t >= 0 && transfer.direction == 0 && gs.GetTransferSnapshot().direction != 0)
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            flushBatch();
+            waitIdle();
+            u32 *out = static_cast<u32 *>(targetPtr[t]);
+            const uint32_t x1 = std::min<uint32_t>(T, transfer.trxpos.dsax + transfer.trxreg.rrw), y1 = std::min<uint32_t>(T, transfer.trxpos.dsay + transfer.trxreg.rrh);
+            for (uint32_t y = transfer.trxpos.dsay; y < y1; ++y)
+                for (uint32_t x = transfer.trxpos.dsax; x < x1; ++x)
+                {
+                    const uint32_t v = gs.ReadVram(GS_PSM_CT32, bb.dbp, 8, x, y);
+                    out[y * T + x] = (v & 0xFF00FF00u) | (v & 0xFF) << 16 | (v >> 16 & 0xFF);
+                }
+        }
+    }
+    void Flush() override { gs.Flush(); }
+    void TextureFlush() override { gs.TextureFlush(); }
+    void Sync(GSSyncReason reason) override { gs.Sync(reason); }
+    PresentationFrame Present(const GSPresentationRequest &) override { return {}; } // the host's present thread shows the surface
+    bool ClearFramebuffer(const GSContext &context, uint32_t rgba) override
+    {
+        const int t = targetOf(context.frame.fbp);
+        if (t >= 0)
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            flushBatch();
+            wrapEarly();
+            bind(t);
+            rsxSetScissor(c, 0, 0, T, T);
+            rsxSetColorMask(c, GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B | GCM_COLOR_MASK_A);
+            rsxSetClearColor(c, (rgba & 0xFF00FF00u) | (rgba & 0xFF) << 16 | (rgba >> 16 & 0xFF));
+            rsxClearSurface(c, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A);
+        }
+        return gs.ClearFramebuffer(context, rgba);
+    }
+    uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t max) override { return gs.ConsumeLocalToHostBytes(dst, max); }
+    uint32_t ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const override { return gs.ReadVram(psm, base, bw, x, y); }
+    void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) override
+    {
+        gs.WriteVram(psm, base, bw, x, y, value);
+        uint32_t first, last;
+        pageSpan(base, psm, bw, y, 1, first, last);
+        for (uint32_t p = first; p <= last; ++p)
+            pageGen[p] = ++generation;
+    }
+    void SnapshotVram(std::vector<uint8_t> &out) const override { gs.SnapshotVram(out); }
+    GSTransferSnapshot GetTransferSnapshot() const override { return gs.GetTransferSnapshot(); }
+
+private:
+    GSCpuBackend gs;
+    GSTransferCommand transfer{};
+    uint32_t pageGen[kPages] = {}, generation = 0;
+    std::map<std::string, uint32_t> cache;
+    size_t textureBytes = 0;
+    uint64_t decodeUs = 0, primitives = 0, decoded = 0, unsupported = 0, lastReport = 0;
+
+    void report()
+    {
+        if (++primitives % 512 != 0)
+            return;
+        const uint64_t t = nowUs();
+        if (t - lastReport < 5000000)
+            return;
+        std::cerr << "[rsx] primitives " << primitives << ", textures decoded " << decoded << " (" << decodeUs / 1000
+                  << " ms), unsupported draws " << unsupported << std::endl;
+        lastReport = t;
+    }
+
+    uint32_t decode(const GSDrawState &state, Axis u, Axis v)
+    {
+        const GSTex0Reg &t = state.context.tex0;
+        uint32_t clut[256] = {};
+        gs.ExpandClut(state, clut);
+        uint32_t first, last, newest = 0;
+        pageSpan(t.tbp0, t.psm, t.tbw, v.lo, v.size, first, last);
+        for (uint32_t p = first; p <= last; ++p)
+            newest = std::max(newest, pageGen[p]);
+        std::string key;
+        auto add = [&](const void *p, size_t n) { key.append(static_cast<const char *>(p), n); };
+        add(&t.tbp0, 4), add(&t.tbw, 1), add(&t.psm, 1), add(&t.tw, 1), add(&t.th, 1);
+        add(&state.texa.ta0, 1), add(&state.texa.aem, 1), add(&state.texa.ta1, 1);
+        add(&u, sizeof u), add(&v, sizeof v), add(&newest, 4);
+        if (t.psm == GS_PSM_T8 || t.psm == GS_PSM_T4 || t.psm == GS_PSM_T8H || t.psm == GS_PSM_T4HL || t.psm == GS_PSM_T4HH)
+            add(clut, t.psm == GS_PSM_T4 || t.psm == GS_PSM_T4HL || t.psm == GS_PSM_T4HH ? 64 : 1024);
+        auto found = cache.find(key);
+        if (found != cache.end())
+            return found->second;
+
+        const uint64_t start = nowUs();
+        if (textureBytes > 96u * 1024 * 1024 || textures.size() > 8000)
+        {
+            flushBatch();
+            waitIdle();
+            for (void *p : texturePtrs)
+                rsxFree(p);
+            textures.clear();
+            texturePtrs.clear();
+            cache.clear();
+            textureBytes = 0;
+        }
+        GSMem::TexturePageCache pages;
+        auto sampler = gs.MakeTextureSampler(state, pages);
+        Tex out{u.size, v.size, u.wrap == 0 || v.wrap == 0, 0, 0};
+        out.pitch = out.swizzled ? u.size * 4 : (u.size * 4 + 63) & ~63u;
+        std::vector<uint32_t> texels(size_t(out.pitch / 4) * v.size);
+        for (uint32_t y = 0; y < v.size; ++y)
+            for (uint32_t x = 0; x < u.size; ++x)
+            {
+                const uint32_t texel = gs.SampleTextureAxes(sampler, {int(u.lo + x), int(u.lo + x), 0}, {int(v.lo + y), int(v.lo + y), 0});
+                texels[out.swizzled ? swizzle(x, y, u.size, v.size) : size_t(y) * (out.pitch / 4) + x] =
+                    (texel & 0xFF00FF00u) | (texel & 0xFF) << 16 | (texel >> 16 & 0xFF);
+            }
+        if (decoded < 8)
+        {
+            size_t lit = 0, opaque = 0;
+            for (uint32_t texel : texels)
+                lit += (texel & 0xFFFFFF) != 0, opaque += texel >> 24 != 0;
+            std::cerr << "[rsx] texture " << decoded << ": " << u.size << "x" << v.size << " psm " << int(t.psm) << " tbp " << t.tbp0 << ", " << lit << " lit and " << opaque << " non-zero-alpha texels of " << texels.size() << std::endl;
+        }
+        void *p = rsxMemalign(128, texels.size() * 4);
+        if (!p)
+        {
+            std::cerr << "[rsx] out of texture memory" << std::endl;
+            return kNone;
+        }
+        std::memcpy(p, texels.data(), texels.size() * 4);
+        rsxAddressToOffset(p, &out.offset);
+        textures.push_back(out);
+        texturePtrs.push_back(p);
+        textureBytes += texels.size() * 4;
+        ++decoded;
+        decodeUs += nowUs() - start;
+        return cache[key] = textures.size() - 1;
+    }
+    std::vector<void *> texturePtrs;
+
+    bool lower(const GSPrimitiveBatch &b)
+    {
+        const GSDrawState &st = b.state;
+        const GSContext &ctx = st.context;
+        const int target = targetOf(ctx.frame.fbp);
+        const bool sprite = st.prim.type == GS_PRIM_SPRITE;
+        if (target < 0 || (ctx.test >> 14 & 3) == 3 || ((ctx.test >> 14 & 1) && !ctx.fba) || (!sprite && b.vertexCount != 3))
+        {
+            ++unsupported;
+            return false;
+        }
+        State d{};
+        d.target = target;
+        d.texture = kNone;
+        d.date = ctx.test >> 14 & 1;
+        d.x0 = std::min<uint32_t>(ctx.scissor.x0, T - 1), d.y0 = std::min<uint32_t>(ctx.scissor.y0, T - 1);
+        d.x1 = std::min<uint32_t>(ctx.scissor.x1, T - 1), d.y1 = std::min<uint32_t>(ctx.scissor.y1, T - 1);
+        d.ztest = ctx.test >> 16 & 1 ? ctx.test >> 17 & 3 : 1;
+        d.zwrite = !ctx.zbuf.zmask;
+        d.atest = ctx.test & 1 ? ctx.test >> 1 & 7 : 1;
+        d.aref = ctx.test >> 4 & 0xFF;
+        for (int i = 0; i < 4; ++i)
+            d.mask |= ((ctx.frame.fbmsk >> (8 * i) & 0xFF) == 0xFF ? 0u : 1u) << i;
+        float alphaScale = 1.0f;
+        if (st.prim.abe)
+        {
+            const uint32_t a = ctx.alpha & 3, bb = ctx.alpha >> 2 & 3, cc = ctx.alpha >> 4 & 3, dd = ctx.alpha >> 6 & 3;
+            d.fix = std::min<uint32_t>(255, uint32_t(ctx.alpha >> 32 & 0xFF) * 255 / 128);
+            const uint32_t k = a * 1000 + bb * 100 + cc * 10 + dd;
+            if (k == 101)
+                d.blend = SrcAlpha, d.fix = 128, alphaScale = 255.0f / 128.0f;
+            else if (k == 121)
+                d.blend = Fix;
+            else if (k == 1020)
+                d.blend = InvFix;
+            else if (k == 221)
+                d.blend = FixAdd;
+            else if (k == 211)
+                d.blend = DstAlphaAdd;
+            else if (k == 2021)
+                d.blend = FixSub;
+            else
+            {
+                static int told = 0;
+                if (told++ < 20)
+                    std::cerr << "[rsx] blend mode " << k << " not implemented, drawn opaque" << std::endl;
+                ++unsupported;
+            }
+            d.aref = std::min<uint32_t>(255, d.aref * alphaScale);
+        }
+
+        Axis u{0, 1, 1}, v{0, 1, 1};
+        float texW = 1, texH = 1;
+        bool self = false;
+        if (st.prim.tme)
+        {
+            texW = st.textureWidth, texH = st.textureHeight;
+            d.linear = st.linearFilter;
+            const int src = ctx.tex0.psm == GS_PSM_CT32 && ctx.tex0.tbp0 % 32 == 0 && ctx.tex0.tbw == 8 ? targetOf(ctx.tex0.tbp0 / 32) : -1;
+            if (src >= 0)
+            {
+                d.texture = kTarget | src;
+                u = {0, T, 1}, v = {0, T, 1};
+                self = src == target;
+            }
+            else
+            {
+                u = axisOf(ctx.clamp & 3, ctx.clamp >> 4 & 0x3FF, ctx.clamp >> 14 & 0x3FF, st.textureWidth);
+                v = axisOf(ctx.clamp >> 2 & 3, ctx.clamp >> 24 & 0x3FF, ctx.clamp >> 34 & 0x3FF, st.textureHeight);
+                d.texture = decode(st, u, v);
+                if (d.texture == kNone)
+                    return false;
+            }
+            d.wrapS = u.wrap, d.wrapT = v.wrap;
+        }
+
+        if (!batchOpen || self || std::memcmp(&d, &batch, sizeof d) || vertUsed + 6 > kVertexCap)
+        {
+            flushBatch();
+            if (vertUsed + 6 > kVertexCap)
+            {
+                waitIdle();
+                vertUsed = 0;
+            }
+            batch = d;
+            batchFirst = vertUsed;
+            batchOpen = true;
+        }
+
+        auto emit = [&](const GSVertex &pos, const GSVertex &tx, const GSVertex &ty, const GSVertex &flat)
+        {
+            const float x = pos.x - ctx.xyoffset.ofx / 16.0f + 0.5f, y = pos.y - ctx.xyoffset.ofy / 16.0f + 0.5f;
+            const GSVertex &col = sprite || !st.prim.iip ? flat : pos;
+            const double z = std::min(sprite ? flat.z : pos.z, 65535.0);
+            float s, t, q;
+            if (st.prim.fst)
+                s = tx.u / 16.0f / texW, t = ty.v / 16.0f / texH, q = 1;
+            else if (sprite)
+                s = tx.s / (flat.q ? flat.q : 1), t = ty.t / (flat.q ? flat.q : 1), q = 1;
+            else
+                s = pos.s, t = pos.t, q = pos.q;
+            if (st.prim.tme)
+            {
+                s = (s * texW - float(u.lo) * q) / u.size;
+                t = (t * texH - float(v.lo) * q) / v.size;
+            }
+            float mul[4] = {col.r / 255.0f, col.g / 255.0f, col.b / 255.0f, col.a / 255.0f};
+            float addA = 0, addRgb = 0;
+            if (st.prim.tme)
+            {
+                for (int i = 0; i < 4; ++i)
+                    mul[i] *= 255.0f / 128.0f;
+                if (ctx.tex0.tfx == 1)
+                    mul[0] = mul[1] = mul[2] = mul[3] = 1;
+                else if (ctx.tex0.tfx >= 2)
+                    addRgb = col.a / 255.0f, mul[3] = 1, addA = ctx.tex0.tfx == 2 ? col.a / 255.0f : 0;
+                if (!ctx.tex0.tcc)
+                    mul[3] = 0, addA = col.a / 255.0f;
+            }
+            mul[3] *= alphaScale, addA *= alphaScale;
+            const float row[20] = {x / 256.0f - 1, 1 - y / 256.0f, float(z / 65535.0 * 2 - 1), 1,
+                                   s, t, 0, q,
+                                   st.prim.fge ? pos.fog / 255.0f : 1.0f, 0, addA, addRgb,
+                                   st.fogR / 255.0f, st.fogG / 255.0f, st.fogB / 255.0f, 1,
+                                   mul[0], mul[1], mul[2], mul[3]};
+            std::memcpy(verts + size_t(vertUsed++) * 20, row, sizeof row);
+        };
+        const auto &p = b.vertices;
+        if (sprite)
+        {
+            GSVertex tr = p[1], bl = p[0];
+            tr.y = p[0].y, bl.y = p[1].y;
+            emit(p[0], p[0], p[0], p[1]), emit(tr, p[1], p[0], p[1]), emit(bl, p[0], p[1], p[1]);
+            emit(bl, p[0], p[1], p[1]), emit(tr, p[1], p[0], p[1]), emit(p[1], p[1], p[1], p[1]);
+        }
+        else
+            for (int i = 0; i < 3; ++i)
+                emit(p[i], p[i], p[i], p[2]);
+        return true;
+    }
+};
+
+std::unique_ptr<GSRasterBackend> ps3MakeRsxBackend(const GSRegisters *regs)
+{
+    if (!ps3RsxContext())
+        return nullptr;
+    return std::make_unique<GSRsxBackend>(regs);
+}

@@ -20,6 +20,8 @@ struct GSRegisters;
 
 class GSCpuBackend final : public GSRasterBackend
 {
+    friend class GSRsxBackend; // uses the texture sampler (ps3/gs_rsx_backend.cpp)
+
 public:
     GSCpuBackend();
     ~GSCpuBackend() override;

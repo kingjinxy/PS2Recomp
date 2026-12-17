@@ -1,3 +1,6 @@
+#ifdef PS2X_PLATFORM_PS3
+#include "gs_rsx_backend.h"
+#endif
 #include "runtime/ps2_prof.h"
 #include "ps2_thread.h"
 #include "runtime/ps2_overlay.h"
@@ -2543,6 +2546,11 @@ void PS2Runtime::run()
     // drawing on the game thread.
     {
         const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
+#ifdef PS2X_PLATFORM_PS3
+        if (auto rsx = ps3MakeRsxBackend(&m_memory.gs()))
+            m_gs.setRasterBackend(std::move(rsx));
+        else
+#endif
         if (!asyncSetting || asyncSetting[0] != '0')
         {
             auto backend = std::make_unique<GSCpuBackend>();
