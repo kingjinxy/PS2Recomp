@@ -1,6 +1,12 @@
 #include "Common.h"
 #include "ps2_endian.h"
 #include "Pad.h"
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
 
 namespace ps2_stubs
 {
@@ -667,6 +673,49 @@ namespace ps2_stubs
             return;
         }
 
+        if (port == 0 && slot == 0)
+        {
+            // Record: each change of port 0's buttons or sticks, with the number of reads so far.
+            // Replay: PS2X_PAD_REPLAY names a file of those "[padrec]" lines; the newest entry up to this read applies.
+            static unsigned reads = 0;
+            ++reads;
+            static std::vector<std::array<unsigned, 7>> replay;
+            static bool loaded = false;
+            if (!loaded)
+            {
+                loaded = true;
+                if (const char *path = std::getenv("PS2X_PAD_REPLAY"))
+                {
+                    std::ifstream in(path);
+                    for (std::string line; std::getline(in, line);)
+                    {
+                        std::array<unsigned, 7> e{};
+                        if (std::sscanf(line.c_str(), "[padrec] %u %x %x %u %u %u %u", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6]) == 7)
+                            replay.push_back(e);
+                    }
+                }
+            }
+            if (!replay.empty())
+            {
+                const std::array<unsigned, 7> *e = nullptr;
+                for (const auto &r : replay)
+                    if (r[0] <= reads)
+                        e = &r;
+                    else
+                        break;
+                if (e)
+                    for (int k = 0; k < 6; ++k)
+                        data[2 + k] = static_cast<uint8_t>((*e)[1 + k]);
+            }
+            static uint8_t seen[6] = {0xFF, 0xFF, 0, 0, 0, 0};
+            if (std::memcmp(data + 2, seen, 6) != 0)
+            {
+                std::memcpy(seen, data + 2, 6);
+                char line[64];
+                std::snprintf(line, sizeof line, "[padrec] %u %02x %02x %u %u %u %u", reads, data[2], data[3], data[4], data[5], data[6], data[7]);
+                std::cerr << line << std::endl;
+            }
+        }
         // Unattended test runs: Cross held for 4 of every 40 reads.
         static const bool autoCross = std::getenv("PS2X_AUTO_CROSS") != nullptr;
         if (autoCross)

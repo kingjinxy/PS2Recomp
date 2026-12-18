@@ -93,6 +93,7 @@ extern "C"
 #include <rsx/rsx.h>
 #include <audio/audio.h>
 #include <io/pad.h>
+#include <iostream>
 #include <sys/process.h>
 
 SYS_PROCESS_PARAM(1001, 0x100000); // 1 MB, the largest primary stack lv2 accepts; the game runs on its own 4 MB thread
@@ -251,7 +252,32 @@ namespace
         padInfo info;
         if (ioPadGetInfo(&info) != 0 || !info.status[0])
             return false;
-        return ioPadGetData(0, &g_pad) == 0 && g_pad.len > 0;
+        // libio reports len 0 when nothing new arrived since the last call, and the runtime asks once per button:
+        // keep the last report (g_pad.len is only overwritten by a new one).
+        padData fresh;
+        if (ioPadGetData(0, &fresh) != 0)
+            return false;
+        if (fresh.len > 0)
+            g_pad = fresh;
+        else if (g_pad.len <= 0)
+            return false;
+        // Log each change of the buttons or of a stick (by more than 16), for checking input on the console.
+        static unsigned last[8] = {};
+        const unsigned now[8] = {static_cast<unsigned>(g_pad.BTN_UP | g_pad.BTN_DOWN << 1 | g_pad.BTN_LEFT << 2 | g_pad.BTN_RIGHT << 3 |
+                                                       g_pad.BTN_CROSS << 4 | g_pad.BTN_CIRCLE << 5 | g_pad.BTN_SQUARE << 6 | g_pad.BTN_TRIANGLE << 7 |
+                                                       g_pad.BTN_L1 << 8 | g_pad.BTN_R1 << 9 | g_pad.BTN_L2 << 10 | g_pad.BTN_R2 << 11 |
+                                                       g_pad.BTN_START << 12 | g_pad.BTN_SELECT << 13),
+                                 g_pad.ANA_L_H, g_pad.ANA_L_V, g_pad.ANA_R_H, g_pad.ANA_R_V};
+        bool changed = now[0] != last[0];
+        for (int k = 1; k < 5; ++k)
+            changed |= (now[k] > last[k] ? now[k] - last[k] : last[k] - now[k]) > 16;
+        if (changed)
+        {
+            std::cerr << "[pad] buttons 0x" << std::hex << now[0] << std::dec << " left " << now[1] << "," << now[2] << " right " << now[3] << "," << now[4] << std::endl;
+            for (int k = 0; k < 5; ++k)
+                last[k] = now[k];
+        }
+        return true;
     }
 }
 
@@ -276,6 +302,8 @@ namespace
             setenv("PS2X_STUB_CONTINUE", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_verify", F_OK) == 0)
                 setenv("PS2X_VU_VERIFY", "1", 0);
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", F_OK) == 0)
+                setenv("PS2X_PAD_REPLAY", "/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/auto_input", F_OK) == 0)
                 setenv("PS2X_AUTO_CROSS", "1", 0);
             // A launch from the XMB has no console: keep what the runtime prints, unbuffered so a crash loses nothing.

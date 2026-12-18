@@ -2421,12 +2421,20 @@ namespace ps2_stubs
 
     void sceMpegGetPictureRAW8(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        TODO_NAMED("sceMpegGetPictureRAW8", rdram, ctx, runtime);
+        // Not decoded yet (needs a decoder; FFmpeg is off on the PS3). The game takes its own error path: it stops the
+        // movie and carries on, as it does for a movie it cannot decode.
+        (void)rdram, (void)runtime;
+        std::cerr << "[MPEG] no picture decoder: reporting a decode failure" << std::endl;
+        setReturnS32(ctx, -1);
     }
 
     void sceMpegGetPictureRAW8xy(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        TODO_NAMED("sceMpegGetPictureRAW8xy", rdram, ctx, runtime);
+        // Not decoded yet (needs a decoder; FFmpeg is off on the PS3). The game takes its own error path: it stops the
+        // movie and carries on, as it does for a movie it cannot decode.
+        (void)rdram, (void)runtime;
+        std::cerr << "[MPEG] no picture decoder: reporting a decode failure" << std::endl;
+        setReturnS32(ctx, -1);
     }
 
     void sceMpegInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

@@ -788,6 +788,11 @@ int EeScheduler::rotateReadyQueue(int priority, bool interruptSafe)
     GuestThread *self = currentThread();
     if (self && self->currentPriority == priority)
     {
+        // A thread that gives way spins through the kernel: that takes time on the real console (about 2000 cycles
+        // for the trip). Charged here, a game waiting in such a loop for a vblank handler (a movie waiting for a free
+        // buffer, two threads yielding to each other) still reaches its vblank: each pass used to cost under 100
+        // cycles, and a vblank is 4.9 million cycles away.
+        accountCycles(2000u);
         enqueueReady(*self);
         m_currentThreadId = 0;
         m_rescheduleRequested = true;
