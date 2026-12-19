@@ -678,12 +678,47 @@ namespace
 extern "C" void *__wrap___cxa_get_globals() { return &t_ehGlobals; }
 extern "C" void *__wrap___cxa_get_globals_fast() { return &t_ehGlobals; }
 
+// libsupc++ here is built without thread support: a function-local static that two threads initialise at once
+// throws recursive_init_error (seen as "[terminate] std::exception" when VU0 and VU1 first start the SPUs together).
+// These guards wait instead. One recursive lock for all statics; byte 0 of the guard is the "done" flag.
+namespace
+{
+    pthread_mutex_t g_guardLock;
+    pthread_once_t g_guardOnce = PTHREAD_ONCE_INIT;
+    void guardLockInit()
+    {
+        pthread_mutexattr_t a;
+        pthread_mutexattr_init(&a);
+        pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&g_guardLock, &a);
+    }
+}
+extern "C" int __wrap___cxa_guard_acquire(uint64_t *g)
+{
+    if (__atomic_load_n(reinterpret_cast<uint8_t *>(g), __ATOMIC_ACQUIRE))
+        return 0;
+    pthread_once(&g_guardOnce, guardLockInit);
+    pthread_mutex_lock(&g_guardLock);
+    if (*reinterpret_cast<uint8_t *>(g))
+    {
+        pthread_mutex_unlock(&g_guardLock);
+        return 0;
+    }
+    return 1;
+}
+extern "C" void __wrap___cxa_guard_release(uint64_t *g)
+{
+    __atomic_store_n(reinterpret_cast<uint8_t *>(g), uint8_t(1), __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_guardLock);
+}
+extern "C" void __wrap___cxa_guard_abort(uint64_t *) { pthread_mutex_unlock(&g_guardLock); }
+
 // Logs every throw except the scheduler's own transfer, to find stray exceptions.
 extern "C" [[noreturn]] void __real___cxa_throw(void *, std::type_info *, void (*)(void *));
 extern "C" [[noreturn]] void __wrap___cxa_throw(void *obj, std::type_info *tinfo, void (*dest)(void *))
 {
     if (*tinfo != typeid(EeDispatcherTransfer))
-        std::fprintf(stderr, "[throw] %s from %p\n", tinfo->name(), __builtin_return_address(0));
+        { std::fprintf(stderr, "[throw] %s from %p\n", tinfo->name(), __builtin_return_address(0)); std::fflush(stderr); }
     __real___cxa_throw(obj, tinfo, dest);
 }
 

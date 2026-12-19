@@ -48,6 +48,8 @@ void ps3RequestQuit(); // ps3_host.cpp
 #include <sstream>
 
 void ps2ReportMmio(double, double);
+struct DmaKickStat { std::atomic<uint64_t> kicks{0}, tags{0}, bytes{0}, walkTicks{0}; size_t lastBytes = 0; };
+extern DmaKickStat g_dmaKick[3];
 namespace ps2_stubs
 {
     void resetSifState();
@@ -2822,6 +2824,15 @@ void ps2ReportMmio(double msPerTick, double seconds)
     {
         const MmioStat &m = g_mmioStats[top[i].second];
         std::snprintf(buf, sizeof buf, "  %08x %.1f %.0f %.0f", top[i].second, m.ticks * msPerTick / seconds, m.loads / seconds, m.stores / seconds);
+        out += buf;
+    }
+    out += "\n[prof]   dma chain kicks, per s (kicks tags KB walk-ms):";
+    static const char *const kName[3] = {"gif", "vif1", "vif0"};
+    for (int c = 0; c < 3; ++c)
+    {
+        DmaKickStat &k = g_dmaKick[c];
+        std::snprintf(buf, sizeof buf, "  %s %.0f %.0f %.0f %.1f", kName[c], k.kicks.exchange(0) / seconds, k.tags.exchange(0) / seconds,
+                      k.bytes.exchange(0) / 1024.0 / seconds, k.walkTicks.exchange(0) * msPerTick / seconds);
         out += buf;
     }
     std::cerr << out << std::endl;

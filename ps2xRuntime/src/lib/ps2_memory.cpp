@@ -1,4 +1,7 @@
 #include "runtime/ps2_prof.h"
+#include <atomic>
+struct DmaKickStat { std::atomic<uint64_t> kicks{0}, tags{0}, bytes{0}, walkTicks{0}; size_t lastBytes = 0; };
+extern DmaKickStat g_dmaKick[3];
 #include "runtime/ps2_memory.h"
 #include "ps2_endian.h"
 #include "runtime/ps2_vif_thread.h"
@@ -1372,6 +1375,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 
                 if (mode > 1u)
                     ps2Dropped("DMA mode 2/3, channel|mode", channelBase | mode);
+                const uint64_t kickT0 = ps2prof::ticks();
+                DmaKickStat &ks = g_dmaKick[channelBase == 0x1000A000u ? 0 : channelBase == 0x10009000u ? 1 : 2];
+                ks.kicks.fetch_add(1, std::memory_order_relaxed);
 
                 if (mode == 0 && qwc > 0)
                 {
@@ -1386,6 +1392,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
                     const int kMaxChainTags = 4096;
                     std::vector<uint8_t> chainBuf;
+                    chainBuf.reserve(ks.lastBytes); // room for the size of this channel's last chain: no regrowth copies
 
                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                     {
@@ -1575,6 +1582,10 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                             break;
                     }
 
+                    ks.tags.fetch_add(tagsProcessed, std::memory_order_relaxed);
+                    ks.bytes.fetch_add(chainBuf.size(), std::memory_order_relaxed);
+                    ks.lastBytes = chainBuf.size();
+                    ks.walkTicks.fetch_add(ps2prof::ticks() - kickT0, std::memory_order_relaxed);
                     if (stalled)
                         m_stalledDrainChannel = channelBase;
                     m_ioRegisters[channelBase + 0x30] = tagAddr;
@@ -2043,6 +2054,8 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
     queueCompletedDmacCause(cause);
 }
 
+DmaKickStat g_dmaKick[3]; // GIF, VIF1, VIF0: chain kicks, tags, bytes, ticks spent walking and copying
+
 void PS2Memory::processPendingTransfers()
 {
     ps2prof::Scope profScope(ps2prof::DMA);
@@ -2093,7 +2106,10 @@ void PS2Memory::processPendingTransfers()
         {
             m_seenGifCopy = true;
             m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
-            path3(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()));
+            if (async)
+                chunks.push_back({false, std::move(p.chainData)}); // hand over the chain copy; no second copy
+            else
+                path3(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()));
         }
         else if (p.qwc > 0)
         {
@@ -2215,7 +2231,10 @@ void PS2Memory::processPendingTransfers()
     {
         if (!p.chainData.empty())
         {
-            vif1(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()));
+            if (async)
+                chunks.push_back({true, std::move(p.chainData)});
+            else
+                vif1(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()));
         }
         else if (p.qwc > 0)
         {
