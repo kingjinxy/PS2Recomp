@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -67,6 +68,32 @@ namespace
             std::fwrite(code, 1, codeSize, f);
             std::fwrite(data, 1, dataSize, f);
             std::fclose(f);
+        }
+    }
+
+    // PS2X_VU_MORE_CAPTURE=<file>: runs that could have used a translation but had none, so went to the interpreter, in
+    // the format tools/vu_more.py reads: {u32 unit, size, pc, maxCycles, hashLo, hashHi}, VU1State, code, data. At most
+    // 16 per unit, entry point and code image. Little-endian hosts only (the PC runner).
+    void captureUntranslatedRun(uint32_t unit, const VU1State &state, const uint8_t *code, const uint8_t *data, uint32_t size,
+                                uint32_t maxCycles)
+    {
+        static const char *const path = std::getenv("PS2X_VU_MORE_CAPTURE");
+        if (!path || std::endian::native != std::endian::little)
+            return;
+        uint64_t hash = 0xcbf29ce484222325ull;
+        for (uint32_t k = 0; k < size; ++k)
+            hash = (hash ^ code[k]) * 0x100000001b3ull;
+        static std::unordered_map<uint64_t, uint32_t> seen;
+        if (seen[hash ^ (uint64_t(unit) << 63) ^ (uint64_t(state.pc) << 40)]++ >= 16u)
+            return;
+        static bool first = true;
+        if (std::FILE *f = std::fopen(path, first ? "wb" : "ab"))
+        {
+            const uint32_t head[6] = {unit, size, state.pc, maxCycles, uint32_t(hash), uint32_t(hash >> 32)};
+            std::fwrite(head, sizeof head, 1, f), std::fwrite(&state, sizeof state, 1, f);
+            std::fwrite(code, 1, size, f), std::fwrite(data, 1, size, f);
+            std::fclose(f);
+            first = false;
         }
     }
 }
@@ -1684,7 +1711,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     static const bool verify = std::getenv("PS2X_VU_VERIFY") != nullptr;
     static Vu1Translated seens[2];
     Vu1Translated &tr = g_trs[m_unit == Unit::VU1], &seen = seens[m_unit == Unit::VU1];
-    bool verifying = false;
+    bool verifying = false, eligible = false;
     const Vu1TranslatedFn hook = m_unit == Unit::VU1 ? g_vu1Translated : g_vu0Translated;
     const uint32_t memSize = m_unit == Unit::VU1 ? 0x4000u : 0x1000u;
     if (hook && translate && !m_noTranslate)
@@ -1695,6 +1722,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         if (memory && codeSize == memSize && dataSize == memSize && !m_state.ebit && !m_state.haltAfterDelaySlot &&
             !m_state.branchPending && !m_viBranchBackupValid && !pipelinesPending())
         {
+            eligible = true;
             tr.state = m_state;
             std::memcpy(tr.data, vuData, memSize);
             tr.cycles = 0;
@@ -1740,6 +1768,8 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
             }
         }
     }
+    if (eligible && !verifying)
+        captureUntranslatedRun(m_unit == Unit::VU1 ? 1u : 0u, m_state, vuCode, vuData, memSize, maxCycles);
     const uint32_t entryPc = m_state.pc;
     const uint64_t budgetEnd = m_cycle + maxCycles;
     bool programEnded = false;
