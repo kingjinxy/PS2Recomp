@@ -30,6 +30,8 @@ namespace ps2prof
     }
 
     // Written only by its own thread; the game thread reads the totals when it reports.
+    struct PerThread;
+    inline thread_local PerThread *tlSelf = nullptr;
     struct PerThread
     {
         std::atomic<uintptr_t> stackTop{0};
@@ -74,10 +76,13 @@ namespace ps2prof
         t.cur = initial;
         t.last = ticks();
         t.stackTop.store(reinterpret_cast<uintptr_t>(&here) + 4096, std::memory_order_release);
+        tlSelf = &t;
     }
 
     inline PerThread *self()
     {
+        if (tlSelf) // guest code may run on another stack (EeScheduler's fibers), so the stack address is not enough
+            return tlSelf;
         char here;
         const uintptr_t p = reinterpret_cast<uintptr_t>(&here);
         for (PerThread &t : s.thread)

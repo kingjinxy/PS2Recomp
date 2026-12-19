@@ -6,6 +6,9 @@
 #include "ps2_runtime_macros.h"
 
 #include <algorithm>
+#include <exception>
+#include <memory>
+#include <unordered_map>
 #include <cassert>
 #include <cstring>
 #include <iostream>
@@ -156,13 +159,443 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     publishSnapshot();
 }
 
+// Guest threads on their own host stacks (PS3 only). A guest thread's code runs on its fiber; when it blocks in
+// WaitSema or WaitEventFlag, or gives way after a signal (transferIfRequested), the fiber is parked and the dispatcher
+// goes on, instead of throwing EeDispatcherTransfer and unwinding the stack (about 400 us a switch on the PPU). When
+// the thread runs again it carries on inside the syscall, exactly where the resume-by-pc path would have entered.
+// Everything else (exit, invocations, vsync and external waits, sleep) still throws: inside a fiber the throw is
+// caught at the fiber's base, and the dispatcher sees what it saw before. USRDIR/no_fibers (PS2X_NO_FIBERS) turns it off.
+#ifdef __powerpc64__
+extern "C" void ps2FiberSwap(void **save, void *load);
+extern "C" void ps2FiberStart(void **save, void *top, void (*fn)(void *), void *arg);
+// ELFv1: r1, r2, r14-r31, f14-f31, CR, LR, VRSAVE and v20-v31 survive a call. (newlib's setjmp here stores 32 bits.)
+asm(
+    ".section .opd,\"aw\"\n"
+    ".align 3\n"
+    ".globl ps2FiberSwap\n"
+    "ps2FiberSwap: .quad .ps2FiberSwap,.TOC.@tocbase,0\n"
+    ".text\n"
+    ".align 2\n"
+    ".globl .ps2FiberSwap\n"
+    ".ps2FiberSwap:\n"
+    "    mflr 0\n"
+    "    stdu 1,-576(1)\n"
+    "    std 0,48(1)\n"
+    "    mfcr 0\n"
+    "    std 0,56(1)\n"
+    "    std 2,64(1)\n"
+    "    std 14,72(1)\n"
+    "    std 15,80(1)\n"
+    "    std 16,88(1)\n"
+    "    std 17,96(1)\n"
+    "    std 18,104(1)\n"
+    "    std 19,112(1)\n"
+    "    std 20,120(1)\n"
+    "    std 21,128(1)\n"
+    "    std 22,136(1)\n"
+    "    std 23,144(1)\n"
+    "    std 24,152(1)\n"
+    "    std 25,160(1)\n"
+    "    std 26,168(1)\n"
+    "    std 27,176(1)\n"
+    "    std 28,184(1)\n"
+    "    std 29,192(1)\n"
+    "    std 30,200(1)\n"
+    "    std 31,208(1)\n"
+    "    stfd 14,216(1)\n"
+    "    stfd 15,224(1)\n"
+    "    stfd 16,232(1)\n"
+    "    stfd 17,240(1)\n"
+    "    stfd 18,248(1)\n"
+    "    stfd 19,256(1)\n"
+    "    stfd 20,264(1)\n"
+    "    stfd 21,272(1)\n"
+    "    stfd 22,280(1)\n"
+    "    stfd 23,288(1)\n"
+    "    stfd 24,296(1)\n"
+    "    stfd 25,304(1)\n"
+    "    stfd 26,312(1)\n"
+    "    stfd 27,320(1)\n"
+    "    stfd 28,328(1)\n"
+    "    stfd 29,336(1)\n"
+    "    stfd 30,344(1)\n"
+    "    stfd 31,352(1)\n"
+    "    mfvrsave 0\n"
+    "    stw 0,360(1)\n"
+    "    li 0,368\n"
+    "    stvx 20,1,0\n"
+    "    li 0,384\n"
+    "    stvx 21,1,0\n"
+    "    li 0,400\n"
+    "    stvx 22,1,0\n"
+    "    li 0,416\n"
+    "    stvx 23,1,0\n"
+    "    li 0,432\n"
+    "    stvx 24,1,0\n"
+    "    li 0,448\n"
+    "    stvx 25,1,0\n"
+    "    li 0,464\n"
+    "    stvx 26,1,0\n"
+    "    li 0,480\n"
+    "    stvx 27,1,0\n"
+    "    li 0,496\n"
+    "    stvx 28,1,0\n"
+    "    li 0,512\n"
+    "    stvx 29,1,0\n"
+    "    li 0,528\n"
+    "    stvx 30,1,0\n"
+    "    li 0,544\n"
+    "    stvx 31,1,0\n"
+    "    std 1,0(3)\n"
+    "    mr 1,4\n"
+    "    ld 0,48(1)\n"
+    "    mtlr 0\n"
+    "    ld 0,56(1)\n"
+    "    mtcrf 0xff,0\n"
+    "    ld 2,64(1)\n"
+    "    ld 14,72(1)\n"
+    "    ld 15,80(1)\n"
+    "    ld 16,88(1)\n"
+    "    ld 17,96(1)\n"
+    "    ld 18,104(1)\n"
+    "    ld 19,112(1)\n"
+    "    ld 20,120(1)\n"
+    "    ld 21,128(1)\n"
+    "    ld 22,136(1)\n"
+    "    ld 23,144(1)\n"
+    "    ld 24,152(1)\n"
+    "    ld 25,160(1)\n"
+    "    ld 26,168(1)\n"
+    "    ld 27,176(1)\n"
+    "    ld 28,184(1)\n"
+    "    ld 29,192(1)\n"
+    "    ld 30,200(1)\n"
+    "    ld 31,208(1)\n"
+    "    lfd 14,216(1)\n"
+    "    lfd 15,224(1)\n"
+    "    lfd 16,232(1)\n"
+    "    lfd 17,240(1)\n"
+    "    lfd 18,248(1)\n"
+    "    lfd 19,256(1)\n"
+    "    lfd 20,264(1)\n"
+    "    lfd 21,272(1)\n"
+    "    lfd 22,280(1)\n"
+    "    lfd 23,288(1)\n"
+    "    lfd 24,296(1)\n"
+    "    lfd 25,304(1)\n"
+    "    lfd 26,312(1)\n"
+    "    lfd 27,320(1)\n"
+    "    lfd 28,328(1)\n"
+    "    lfd 29,336(1)\n"
+    "    lfd 30,344(1)\n"
+    "    lfd 31,352(1)\n"
+    "    lwz 0,360(1)\n"
+    "    mtvrsave 0\n"
+    "    li 0,368\n"
+    "    lvx 20,1,0\n"
+    "    li 0,384\n"
+    "    lvx 21,1,0\n"
+    "    li 0,400\n"
+    "    lvx 22,1,0\n"
+    "    li 0,416\n"
+    "    lvx 23,1,0\n"
+    "    li 0,432\n"
+    "    lvx 24,1,0\n"
+    "    li 0,448\n"
+    "    lvx 25,1,0\n"
+    "    li 0,464\n"
+    "    lvx 26,1,0\n"
+    "    li 0,480\n"
+    "    lvx 27,1,0\n"
+    "    li 0,496\n"
+    "    lvx 28,1,0\n"
+    "    li 0,512\n"
+    "    lvx 29,1,0\n"
+    "    li 0,528\n"
+    "    lvx 30,1,0\n"
+    "    li 0,544\n"
+    "    lvx 31,1,0\n"
+    "    addi 1,1,576\n"
+    "    blr\n"
+    ".section .opd,\"aw\"\n"
+    ".align 3\n"
+    ".globl ps2FiberStart\n"
+    "ps2FiberStart: .quad .ps2FiberStart,.TOC.@tocbase,0\n"
+    ".text\n"
+    ".align 2\n"
+    ".globl .ps2FiberStart\n"
+    ".ps2FiberStart:\n"
+    "    mflr 0\n"
+    "    stdu 1,-576(1)\n"
+    "    std 0,48(1)\n"
+    "    mfcr 0\n"
+    "    std 0,56(1)\n"
+    "    std 2,64(1)\n"
+    "    std 14,72(1)\n"
+    "    std 15,80(1)\n"
+    "    std 16,88(1)\n"
+    "    std 17,96(1)\n"
+    "    std 18,104(1)\n"
+    "    std 19,112(1)\n"
+    "    std 20,120(1)\n"
+    "    std 21,128(1)\n"
+    "    std 22,136(1)\n"
+    "    std 23,144(1)\n"
+    "    std 24,152(1)\n"
+    "    std 25,160(1)\n"
+    "    std 26,168(1)\n"
+    "    std 27,176(1)\n"
+    "    std 28,184(1)\n"
+    "    std 29,192(1)\n"
+    "    std 30,200(1)\n"
+    "    std 31,208(1)\n"
+    "    stfd 14,216(1)\n"
+    "    stfd 15,224(1)\n"
+    "    stfd 16,232(1)\n"
+    "    stfd 17,240(1)\n"
+    "    stfd 18,248(1)\n"
+    "    stfd 19,256(1)\n"
+    "    stfd 20,264(1)\n"
+    "    stfd 21,272(1)\n"
+    "    stfd 22,280(1)\n"
+    "    stfd 23,288(1)\n"
+    "    stfd 24,296(1)\n"
+    "    stfd 25,304(1)\n"
+    "    stfd 26,312(1)\n"
+    "    stfd 27,320(1)\n"
+    "    stfd 28,328(1)\n"
+    "    stfd 29,336(1)\n"
+    "    stfd 30,344(1)\n"
+    "    stfd 31,352(1)\n"
+    "    mfvrsave 0\n"
+    "    stw 0,360(1)\n"
+    "    li 0,368\n"
+    "    stvx 20,1,0\n"
+    "    li 0,384\n"
+    "    stvx 21,1,0\n"
+    "    li 0,400\n"
+    "    stvx 22,1,0\n"
+    "    li 0,416\n"
+    "    stvx 23,1,0\n"
+    "    li 0,432\n"
+    "    stvx 24,1,0\n"
+    "    li 0,448\n"
+    "    stvx 25,1,0\n"
+    "    li 0,464\n"
+    "    stvx 26,1,0\n"
+    "    li 0,480\n"
+    "    stvx 27,1,0\n"
+    "    li 0,496\n"
+    "    stvx 28,1,0\n"
+    "    li 0,512\n"
+    "    stvx 29,1,0\n"
+    "    li 0,528\n"
+    "    stvx 30,1,0\n"
+    "    li 0,544\n"
+    "    stvx 31,1,0\n"
+    "    std 1,0(3)\n"
+    "    clrrdi 4,4,4\n"
+    "    addi 1,4,-128\n"
+    "    li 0,0\n"
+    "    std 0,0(1)\n"
+    "    ld 0,0(5)\n"
+    "    ld 2,8(5)\n"
+    "    ld 11,16(5)\n"
+    "    mtctr 0\n"
+    "    mr 3,6\n"
+    "    bctrl\n"
+    "    trap\n"
+    ".text\n");
+
+namespace
+{
+    constexpr size_t kFiberStack = 1u << 20;
+    constexpr uint8_t kFiberFill = 0xa5;
+
+    struct Fiber
+    {
+        std::unique_ptr<uint8_t[]> stack;
+        void *sp = nullptr;
+        enum State { Fresh, Idle, Running, Parked } state = Fresh;
+        enum Result { Returned, Transferred, Gave, Threw } result = Returned;
+        PS2Runtime::RecompiledFunction fn = nullptr;
+        R5900Context *ctx = nullptr;
+        uint32_t parkPc = 0;
+        double parkedUs = 0; // total time spent parked, for the syscall profile
+        std::exception_ptr error;
+    };
+
+    std::unordered_map<int, Fiber> g_fibers;
+    Fiber *g_fiber = nullptr; // the fiber running now; null on the dispatcher's own stack
+    void *g_dispatchSp = nullptr;
+    uint8_t *g_fiberRdram = nullptr;
+    PS2Runtime *g_fiberRuntime = nullptr;
+    bool fibersOn() // read at first use: the PS3 host sets the variable from USRDIR/no_fibers at startup
+    {
+        static const bool on = std::getenv("PS2X_NO_FIBERS") == nullptr;
+        return on;
+    }
+    uint64_t g_parks = 0, g_resumes = 0;
+
+    void noteCatch();
+
+    void fiberMain(void *arg)
+    {
+        Fiber &f = *static_cast<Fiber *>(arg);
+        for (;;)
+        {
+            try
+            {
+                f.fn(g_fiberRdram, f.ctx, g_fiberRuntime);
+                f.result = Fiber::Returned;
+            }
+            catch (const EeDispatcherTransfer &)
+            {
+                noteCatch();
+                f.result = Fiber::Transferred;
+            }
+            catch (...)
+            {
+                f.error = std::current_exception();
+                f.result = Fiber::Threw;
+            }
+            f.state = Fiber::Idle;
+            ps2FiberSwap(&f.sp, g_dispatchSp);
+        }
+    }
+
+    size_t fiberHighWater(const Fiber &f)
+    {
+        size_t untouched = 0;
+        while (untouched < kFiberStack && f.stack[untouched] == kFiberFill)
+            ++untouched;
+        return kFiberStack - untouched;
+    }
+
+    // Runs fn on the thread's fiber, or resumes the fiber where it parked. Returns when the code returns, throws, parks.
+    void runOnFiber(int id, PS2Runtime::RecompiledFunction fn, R5900Context &ctx)
+    {
+        Fiber &f = g_fibers[id];
+        if (f.state == Fiber::Parked && (f.ctx != &ctx || ctx.pc != f.parkPc))
+        {
+            std::cerr << "[fiber] thread " << id << " parked at pc 0x" << std::hex << f.parkPc << " but resumes at 0x" << ctx.pc
+                      << std::dec << "; dropping its stack" << std::endl;
+            f.state = Fiber::Fresh;
+        }
+        if (!f.stack)
+        {
+            f.stack.reset(new uint8_t[kFiberStack]);
+            std::memset(f.stack.get(), kFiberFill, kFiberStack);
+        }
+        g_fiber = &f;
+        if (f.state == Fiber::Parked)
+        {
+            ++g_resumes;
+            f.state = Fiber::Running;
+            ps2FiberSwap(&g_dispatchSp, f.sp);
+        }
+        else
+        {
+            f.fn = fn, f.ctx = &ctx;
+            const bool fresh = f.state == Fiber::Fresh;
+            f.state = Fiber::Running;
+            if (fresh)
+                ps2FiberStart(&g_dispatchSp, f.stack.get() + kFiberStack, fiberMain, &f);
+            else
+                ps2FiberSwap(&g_dispatchSp, f.sp);
+        }
+        g_fiber = nullptr;
+        static uint32_t calls;
+        static auto since = std::chrono::steady_clock::now();
+        if (ps2prof::s.on && ++calls % 1024 == 0 && std::chrono::steady_clock::now() - since > std::chrono::seconds(5))
+        {
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+            size_t high = 0;
+            for (const auto &[fid, other] : g_fibers)
+                if (other.stack)
+                    high = std::max(high, fiberHighWater(other));
+            std::cerr << "[prof]   fibers " << g_fibers.size() << ", parks " << g_parks / secs << "/s, resumes " << g_resumes / secs
+                      << "/s, deepest stack " << (high >> 10) << " KB of " << (kFiberStack >> 10) << std::endl;
+            g_parks = g_resumes = 0, since = std::chrono::steady_clock::now();
+        }
+        if (f.stack[0] != kFiberFill || f.stack[255] != kFiberFill)
+        {
+            std::cerr << "[fiber] thread " << id << " overflowed its " << (kFiberStack >> 10) << " KB stack" << std::endl;
+            std::abort();
+        }
+        if (f.result == Fiber::Threw)
+        {
+            std::exception_ptr error = std::move(f.error);
+            f.error = nullptr;
+            std::rethrow_exception(error);
+        }
+    }
+
+    // On a fiber: park it and return to the dispatcher; returns when the thread runs again. False on the dispatcher's
+    // own stack, where the caller throws as before.
+    bool parkFiber()
+    {
+        Fiber *const f = g_fiber;
+        if (!f)
+            return false;
+        ++g_parks;
+        f->state = Fiber::Parked, f->result = Fiber::Gave, f->parkPc = f->ctx->pc;
+        const auto t0 = std::chrono::steady_clock::now();
+        ps2FiberSwap(&f->sp, g_dispatchSp);
+        f->parkedUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        return true;
+    }
+
+    void dropFiber(int id)
+    {
+        auto it = g_fibers.find(id);
+        if (it != g_fibers.end() && it->second.state == Fiber::Parked)
+            it->second.state = Fiber::Fresh; // its frames are abandoned: the code after the park never runs
+    }
+}
+double ps2FiberParkedUs() { return g_fiber ? g_fiber->parkedUs : 0.0; }
+#else
+double ps2FiberParkedUs() { return 0.0; }
+namespace
+{
+    constexpr void *g_fiber = nullptr;
+    bool parkFiber() { return false; }
+    void dropFiber(int) {}
+    void noteCatch();
+}
+#endif
+
 // Profiler: time from a guest-thread switch's throw to the dispatcher's catch, printed every 5 s.
-static uint64_t g_throwT;
-static void noteCatch()
+namespace
+{
+uint64_t g_throwT;
+uint64_t g_frames; // stack frames between the throw and EeScheduler::run, summed
+uintptr_t g_runSp;
+void countFrames()
+{
+#ifdef __powerpc64__
+    if (!g_runSp)
+        return;
+    uintptr_t sp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+    while (sp && sp < g_runSp)
+        sp = *reinterpret_cast<uintptr_t *>(sp), ++g_frames; // the PowerPC back chain
+#endif
+}
+void noteCatch()
 {
     if (!ps2prof::s.on || !g_throwT)
         return;
     static uint64_t sum, n;
+    static bool once = [] {
+        const uint64_t t0 = ps2prof::ticks();
+        const auto c0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 1000; ++i)
+            try { throw EeDispatcherTransfer{}; } catch (const EeDispatcherTransfer &) {}
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - c0).count();
+        std::cerr << "[prof]   bare throw+catch " << us / 1000.0 << " us each (" << (ps2prof::ticks() - t0) / 1000 << " ticks)" << std::endl;
+        return true;
+    }();
+    (void)once;
     static auto since = std::chrono::steady_clock::now();
     static uint64_t since0 = ps2prof::ticks();
     const uint64_t t = ps2prof::ticks();
@@ -173,15 +606,17 @@ static void noteCatch()
         const double secs = std::chrono::duration<double>(now - since).count();
         const double msPerTick = secs * 1000.0 / double(t - since0);
         std::cerr << "[prof]   throw->catch " << sum * msPerTick / secs << " ms/s, " << n / secs << "/s, "
-                  << (n ? sum * msPerTick * 1000.0 / n : 0) << " us each" << std::endl;
-        sum = n = 0, since = now, since0 = t;
+                  << (n ? sum * msPerTick * 1000.0 / n : 0) << " us each, " << (n ? double(g_frames) / n : 0) << " frames each" << std::endl;
+        sum = n = 0, since = now, since0 = t, g_frames = 0;
     }
+}
 }
 
 void EeScheduler::run()
 {
     assertExecutor();
     ps2prof::start();
+    g_runSp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
     m_running.store(true, std::memory_order_release);
 
     while (!m_stopRequested.load(std::memory_order_acquire))
@@ -330,7 +765,12 @@ void EeScheduler::run()
         {
             m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
             m_guestExecuting.store(true, std::memory_order_release);
-            function(m_rdram, &context, &m_runtime);
+#ifdef __powerpc64__
+            if (fibersOn() && running->invocations.empty())
+                g_fiberRdram = m_rdram, g_fiberRuntime = &m_runtime, runOnFiber(running->id, function, context);
+            else
+#endif
+                function(m_rdram, &context, &m_runtime);
             m_guestExecuting.store(false, std::memory_order_release);
             m_insideInterrupt = false;
         }
@@ -582,6 +1022,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
         m_runtime.guestFree(ownedStack);
     }
     publishSnapshot();
+    countFrames();
     g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
@@ -877,6 +1318,9 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
     m_rescheduleRequested = false;
     m_timeSliceExpired = false;
     publishSnapshot();
+    if (parkFiber())
+        return;
+    countFrames();
     g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
@@ -993,7 +1437,7 @@ void EeScheduler::waitSemaphore(int id)
     GuestThread *self = currentThread();
     assert(self != nullptr);
     object->waiters.push_back(self->id);
-    blockCurrent(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
+    parkOrBlock(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
 }
 
 int EeScheduler::createEventFlag(uint32_t initialBits, uint32_t attr, uint32_t option)
@@ -1116,7 +1560,7 @@ void EeScheduler::waitEventFlag(int id, uint32_t bits, uint32_t mode, uint32_t r
         return;
     }
     flag->waiters.push_back(self->id);
-    blockCurrent(EeWaitState{EeWaitReason::EventFlag,
+    parkOrBlock(EeWaitState{EeWaitReason::EventFlag,
                              EeEventFlagWait{id, bits, mode, resultAddress}});
 }
 
@@ -1181,6 +1625,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     invocation.sequence = ++m_invocationSequence;
     owner->invocations.push_back(std::move(invocation));
     publishSnapshot();
+    countFrames();
     g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
@@ -1201,6 +1646,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
         owner->invocations.push_back(std::move(*it));
     }
     publishSnapshot();
+    countFrames();
     g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
@@ -1711,6 +2157,7 @@ void EeScheduler::makeRunning(GuestThread &item)
 
 void EeScheduler::makeDormant(GuestThread &item)
 {
+    dropFiber(item.id);
     removeReady(item);
     removeFromWaitObject(item);
     item.status = EeThreadStatus::Dormant;
@@ -1751,6 +2198,21 @@ void EeScheduler::removeFromWaitObject(GuestThread &item)
     item.wait = {};
 }
 
+// blockCurrent, except that on a fiber it parks and returns once the thread is woken. Only for callers that return
+// straight after it (the wake-up has already set the return value).
+void EeScheduler::parkOrBlock(EeWaitState wait)
+{
+    GuestThread *self = currentThread();
+    assert(self != nullptr);
+    if (!g_fiber)
+        blockCurrent(std::move(wait));
+    self->wait = std::move(wait);
+    self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
+    m_currentThreadId = 0;
+    publishSnapshot();
+    parkFiber();
+}
+
 void EeScheduler::blockCurrent(EeWaitState wait)
 {
     GuestThread *self = currentThread();
@@ -1759,6 +2221,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
     self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
     m_currentThreadId = 0;
     publishSnapshot();
+    countFrames();
     g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }

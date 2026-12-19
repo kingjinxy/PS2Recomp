@@ -305,6 +305,8 @@ namespace
                 setenv("PS2X_VU_VERIFY", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_sync", F_OK) == 0)
                 setenv("PS2X_VU_SYNC", "1", 0);
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/no_fibers", F_OK) == 0)
+                setenv("PS2X_NO_FIBERS", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_async_check", F_OK) == 0)
                 setenv("PS2X_VU_ASYNC_CHECK", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", F_OK) == 0)

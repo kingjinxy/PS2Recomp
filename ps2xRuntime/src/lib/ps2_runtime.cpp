@@ -1683,6 +1683,8 @@ void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx, uint32_t encod
     // With the profiler on: time and calls per syscall number (low byte), printed every 5 s.
     using clock = std::chrono::steady_clock;
     const clock::time_point profStart = ps2prof::s.on ? clock::now() : clock::time_point{};
+    double ps2FiberParkedUs(); // Kernel/EeScheduler.cpp: time this guest thread spent parked, left out of the syscall's time
+    const double parkedBefore = profStart != clock::time_point{} ? ps2FiberParkedUs() : 0.0;
     const bool handled = ps2_syscalls::dispatchNumericSyscall(syscallId, rdram, ctx, this);
     if (profStart != clock::time_point{})
     {
@@ -1690,7 +1692,7 @@ void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx, uint32_t encod
         static uint32_t calls[256];
         static clock::time_point since = profStart;
         const clock::time_point now = clock::now();
-        us[syscallId & 0xFFu] += std::chrono::duration<double, std::micro>(now - profStart).count(), ++calls[syscallId & 0xFFu];
+        us[syscallId & 0xFFu] += std::chrono::duration<double, std::micro>(now - profStart).count() - (ps2FiberParkedUs() - parkedBefore), ++calls[syscallId & 0xFFu];
         if (now - since > std::chrono::seconds(5))
         {
             std::vector<std::pair<double, uint32_t>> top;
