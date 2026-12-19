@@ -46,7 +46,7 @@ struct VU1State
 struct Vu1Translated
 {
     VU1State state;
-    uint8_t data[0x4000];
+    alignas(16) uint8_t data[0x4000];
     uint64_t cycles;
     std::vector<uint8_t> packets;  // PATH1 packets, back to back
     std::vector<uint32_t> sizes;

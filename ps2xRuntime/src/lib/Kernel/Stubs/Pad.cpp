@@ -1,6 +1,7 @@
 #include "Common.h"
 #include "ps2_endian.h"
 #include "Pad.h"
+#include "runtime/ps2_prof.h"
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -679,6 +680,7 @@ namespace ps2_stubs
             // Replay: PS2X_PAD_REPLAY names a file of those "[padrec]" lines; the newest entry up to this read applies.
             static unsigned reads = 0;
             ++reads;
+            ps2prof::padReads.store(reads, std::memory_order_relaxed);
             static std::vector<std::array<unsigned, 7>> replay;
             static bool loaded = false;
             if (!loaded)

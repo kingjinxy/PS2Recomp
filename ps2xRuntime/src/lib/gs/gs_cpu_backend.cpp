@@ -3888,6 +3888,55 @@ void GSCpuBackend::UploadImageNow(const uint8_t *data, uint32_t sizeBytes)
         break;
     }
 
+    // Whole pixels in bulk: the texture-page snapshot is decided once for the upload, not per pixel.
+    {
+        const bool t8 = dpsm == GS_PSM_T8 || dpsm == GS_PSM_T8H;
+        const bool t4 = dpsm == GS_PSM_T4 || dpsm == GS_PSM_T4HL || dpsm == GS_PSM_T4HH;
+        if (m_uploadCarryBytes == 0u && (bytesPerPixel != 0u || t8 || t4))
+        {
+            const uint32_t left = m_transferState.totalPixels - m_transferState.copiedPixels;
+            const uint32_t px = std::min<uint32_t>(left, bytesPerPixel ? sizeBytes / bytesPerPixel : t8 ? sizeBytes : sizeBytes * 2u);
+            if (px != 0u)
+            {
+                uint32_t livePage = 0u;
+                if (m_texturePageCache.LivePage(livePage) &&
+                    spanHasPage(pageSpan(dbp, dbw, dpsm, dsax, m_transfer.trxpos.dsay + row, dsax + rrw - 1u, m_transfer.trxpos.dsay + m_transfer.trxreg.rrh - 1u),
+                                livePage / GSMem::TexturePageCache::kPageSize))
+                    m_texturePageCache.Snapshot(m_vram);
+                const auto write = m_writeVramFuncs[dpsm & 0x3Fu];
+                uint32_t c = column, r = row;
+                for (uint32_t i = 0; i < px; ++i)
+                {
+                    uint32_t value;
+                    if (bytesPerPixel != 0u)
+                    {
+                        value = 0u;
+                        for (uint32_t k = 0; k < bytesPerPixel; ++k)
+                            value |= static_cast<uint32_t>(data[bytesPerPixel * i + k]) << (8u * k);
+                    }
+                    else if (t8)
+                        value = data[i];
+                    else
+                        value = (data[i >> 1] >> ((i & 1u) * 4u)) & 0x0Fu;
+                    write(m_vram, dbp, dbw, dsax + c, m_transfer.trxpos.dsay + r, value);
+                    if (++c >= rrw)
+                    {
+                        c = 0u;
+                        ++r;
+                    }
+                }
+                const uint32_t used = bytesPerPixel ? px * bytesPerPixel : t8 ? px : (px + 1u) / 2u;
+                advancePixel(px);
+                data += used;
+                sizeBytes -= used;
+                if (m_transferState.direction != 0u || sizeBytes == 0u)
+                    return;
+                column = m_transferState.copiedPixels % rrw;
+                row = m_transferState.copiedPixels / rrw;
+            }
+        }
+    }
+
     if (bytesPerPixel != 0u)
     {
         auto writeDirectPixel = [&](const uint8_t *bytes)

@@ -220,6 +220,7 @@ void EeScheduler::run()
             }
         }
         R5900Context &context = running->activeContext();
+        ps2prof::eePc.store(&context.pc, std::memory_order_relaxed);
         if (m_debugPublishCountdown == 0u)
         {
             copyMainContextToRuntime();

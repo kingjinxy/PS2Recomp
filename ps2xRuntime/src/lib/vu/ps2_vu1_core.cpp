@@ -44,6 +44,10 @@ namespace
         static const char *const frame = std::getenv("PS2X_VUCAP_FRAME");
         if (!path || codeSize != 0x4000u || dataSize != 0x4000u)
             return;
+        // PS2X_VUCAP_READ=<n>: capture nothing before the game's n-th pad read (a point in a recorded replay).
+        static const unsigned fromRead = std::getenv("PS2X_VUCAP_READ") ? std::strtoul(std::getenv("PS2X_VUCAP_READ"), nullptr, 0) : 0u;
+        if (ps2prof::padReads.load(std::memory_order_relaxed) < fromRead)
+            return;
         if (frame)
         {
             char *colon = nullptr;

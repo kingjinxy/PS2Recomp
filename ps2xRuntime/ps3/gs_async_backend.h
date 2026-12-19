@@ -237,6 +237,7 @@ private:
             }
             ps2prof::Scope profScope(ps2prof::GS);
             Command &c = m_ring[tail % m_slots];
+            const uint64_t kindStart = ps2prof::s.on ? ps2prof::ticks() : 0;
             switch (c.kind)
             {
             case Kind::Submit: m_inner->Submit(c.batch); break;
@@ -258,6 +259,12 @@ private:
                 m_inner->Sync(GSSyncReason::Finish);
                 break;
             case Kind::Display: show(c.display[0], c.display[1], c.display[2]); break;
+            }
+            if (kindStart)
+            {
+                const int k = static_cast<int>(c.kind);
+                ps2prof::gsKindTicks[k].fetch_add(ps2prof::ticks() - kindStart, std::memory_order_relaxed);
+                ps2prof::gsKindCount[k].fetch_add(1, std::memory_order_relaxed);
             }
             m_tail.store(tail + 1, std::memory_order_release);
         }

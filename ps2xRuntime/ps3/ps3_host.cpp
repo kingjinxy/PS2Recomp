@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
+#include "runtime/ps2_prof.h"
 extern "C"
 {
 #include <pthread.h>
@@ -348,8 +349,32 @@ namespace
             sleep(60);
     }
 
+    // USRDIR/exit_at_read holds "<pad read> <seconds>": quit that many seconds after the recorded pad replay reaches that
+    // read, so that a run measures the slow scene for a few seconds and stops (exit_after stays as the backstop).
+    void exitAtRead(void *arg)
+    {
+        const unsigned read = static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg) >> 16), seconds = static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg) & 0xFFFF);
+        while (ps2prof::padReads.load() < read)
+            sleep(1);
+        sleep(seconds);
+        beacon("[ps3] exit_at_read reached\n");
+        g_quit = true;
+        for (;;)
+            sleep(60);
+    }
+
     void startExitTimer()
     {
+        if (std::FILE *g = std::fopen("/dev_hdd0/game/SH2PS3000/USRDIR/exit_at_read", "r"))
+        {
+            unsigned read = 0, seconds = 0;
+            if (std::fscanf(g, "%u %u", &read, &seconds) == 2)
+            {
+                sys_ppu_thread_t t;
+                sysThreadCreate(&t, exitAtRead, reinterpret_cast<void *>(static_cast<uintptr_t>((read << 16) | seconds)), 100, 0x10000, 0, const_cast<char *>("exit_at_read"));
+            }
+            std::fclose(g);
+        }
         std::FILE *f = std::fopen("/dev_hdd0/game/SH2PS3000/USRDIR/exit_after", "r");
         if (!f)
             return;
