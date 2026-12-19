@@ -199,7 +199,7 @@ void EeScheduler::run()
             {
                 copyMainContextToRuntime();
                 publishIdleDebugContext();
-                publishSnapshot();
+                publishSnapshot(true);
                 waitForEvent();
                 continue;
             }
@@ -1549,8 +1549,12 @@ EeKernelSnapshot EeScheduler::snapshot() const
     return m_snapshot;
 }
 
-void EeScheduler::publishSnapshot()
+void EeScheduler::publishSnapshot(bool force)
 {
+    // Only debug tools read the snapshot. Rebuilding it on every semaphore call cost the game thread about 10% on the PS3.
+    static uint32_t calls;
+    if (!force && (++calls & 63u))
+        return;
     EeKernelSnapshot next{};
     next.sequence = ++m_snapshotSequence;
     next.eeCycle = m_eeCycle;

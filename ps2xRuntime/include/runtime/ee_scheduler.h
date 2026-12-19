@@ -363,7 +363,7 @@ public:
     void bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram);
 
     [[nodiscard]] EeKernelSnapshot snapshot() const;
-    void publishSnapshot();
+    void publishSnapshot(bool force = false); // debug view only: rebuilt every 64th call, or when forced
 
 private:
     struct ScheduledEvent
