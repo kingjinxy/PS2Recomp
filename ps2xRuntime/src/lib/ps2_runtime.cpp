@@ -32,6 +32,7 @@ void ps3RequestQuit(); // ps3_host.cpp
 #include "ps2x/iop/iop_subsystem.h"
 
 #include <iostream>
+#include <iomanip>
 #include <stdexcept>
 #include <fstream>
 #include <algorithm>
@@ -775,9 +776,11 @@ bool PS2Runtime::syncCoreSubsystems()
                                      if (ps2vif::worker && ps2vif::worker->busy())
                                      {
                                          m_vu1.state().dBitEnabled = m_vu1.state().tBitEnabled = false;
+                                         m_vu1.asyncOk = true; // the run may go on until the next vu1Wait()
                                          m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                    m_gs, &m_memory, startPC, top, itop, 65536);
+                                         m_vu1.asyncOk = false;
                                          return;
                                      }
                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
@@ -1641,6 +1644,30 @@ void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx)
     handleSyscall(rdram, ctx, 0);
 }
 
+void R5900Context::dump() const
+{
+    std::ios_base::fmtflags flags = std::cout.flags();
+    std::cout << std::hex << std::setfill('0');
+    std::cout << "--- R5900 Context Dump ---\n";
+    std::cout << "PC: 0x" << std::setw(8) << pc << "\n";
+    std::cout << "HI: 0x" << std::setw(8) << hi << " LO: 0x" << std::setw(8) << lo << "\n";
+    std::cout << "HI1:0x" << std::setw(8) << hi1 << " LO1:0x" << std::setw(8) << lo1 << "\n";
+    std::cout << "SA: 0x" << std::setw(8) << sa << "\n";
+    for (int i = 0; i < 32; ++i)
+    {
+        std::cout << "R" << std::setw(2) << std::dec << i << ": 0x" << std::hex
+                  << std::setw(8) << static_cast<uint32_t>(_mm_extract_epi32(r[i], 3))
+                  << std::setw(8) << static_cast<uint32_t>(_mm_extract_epi32(r[i], 2)) << "_"
+                  << std::setw(8) << static_cast<uint32_t>(_mm_extract_epi32(r[i], 1))
+                  << std::setw(8) << static_cast<uint32_t>(_mm_extract_epi32(r[i], 0)) << "\n";
+    }
+    std::cout << "Status: 0x" << std::setw(8) << cop0_status
+              << " Cause: 0x" << std::setw(8) << cop0_cause
+              << " EPC: 0x" << std::setw(8) << cop0_epc << "\n";
+    std::cout << "--- End Context Dump ---\n";
+    std::cout.flags(flags); // Restore format flags
+}
+
 void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx, uint32_t encodedSyscallId)
 {
     if (ctx->in_delay_slot)
@@ -1653,10 +1680,36 @@ void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx, uint32_t encod
                                    ? encodedSyscallId
                                    : getRegU32(ctx, 3); // $v1 / $3 is the EE kernel syscall number
 
-    if (ps2_syscalls::dispatchNumericSyscall(syscallId, rdram, ctx, this))
+    // With the profiler on: time and calls per syscall number (low byte), printed every 5 s.
+    using clock = std::chrono::steady_clock;
+    const clock::time_point profStart = ps2prof::s.on ? clock::now() : clock::time_point{};
+    const bool handled = ps2_syscalls::dispatchNumericSyscall(syscallId, rdram, ctx, this);
+    if (profStart != clock::time_point{})
     {
-        return;
+        static double us[256];
+        static uint32_t calls[256];
+        static clock::time_point since = profStart;
+        const clock::time_point now = clock::now();
+        us[syscallId & 0xFFu] += std::chrono::duration<double, std::micro>(now - profStart).count(), ++calls[syscallId & 0xFFu];
+        if (now - since > std::chrono::seconds(5))
+        {
+            std::vector<std::pair<double, uint32_t>> top;
+            for (uint32_t k = 0; k < 256; ++k)
+                if (calls[k])
+                    top.emplace_back(us[k], k);
+            std::sort(top.rbegin(), top.rend());
+            const double seconds = std::chrono::duration<double>(now - since).count();
+            std::string out = "[prof]   syscalls, ms/s and calls/s:";
+            char buf[64];
+            for (size_t i = 0; i < top.size() && i < 10; ++i)
+                std::snprintf(buf, sizeof buf, "  0x%02x %.1f/%.0f", top[i].second, top[i].first / 1000.0 / seconds, calls[top[i].second] / seconds), out += buf;
+            std::cerr << out << std::endl;
+            std::fill(std::begin(us), std::end(us), 0.0), std::fill(std::begin(calls), std::end(calls), 0u);
+            since = now;
+        }
     }
+    if (handled)
+        return;
 
     // God help you
     ps2_syscalls::TODO(rdram, ctx, this, encodedSyscallId);
@@ -2728,4 +2781,41 @@ void PS2Runtime::run()
     CloseWindow();
 
     RUNTIME_LOG("[run] exiting loop");
+}
+
+// ps2_guest.h: the generated game code's way into the runtime. Here, next to the members, so each forwards for free.
+namespace ps2g
+{
+    bool dispatchGuestBranch(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc,
+                             uint32_t fallthroughPc, Ps2GuestBranchKind kind, const char *debugName)
+    {
+        return runtime->dispatchGuestBranch(rdram, ctx, targetPc, sourcePc, fallthroughPc, kind, debugName);
+    }
+    bool eeCheckpointDue(PS2Runtime *runtime, uint32_t cycles) noexcept { return runtime->eeCheckpointDue(cycles); }
+    void SignalException(PS2Runtime *runtime, R5900Context *ctx, PS2Exception exception) { runtime->SignalException(ctx, exception); }
+    void executeVU0Microprogram(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t address) { runtime->executeVU0Microprogram(rdram, ctx, address); }
+    void vu0StartMicroProgram(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t address) { runtime->vu0StartMicroProgram(rdram, ctx, address); }
+    void handleSyscall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t encodedSyscallId) { runtime->handleSyscall(rdram, ctx, encodedSyscallId); }
+    void handleBreak(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx) { runtime->handleBreak(rdram, ctx); }
+    void handleTrap(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx) { runtime->handleTrap(rdram, ctx); }
+    void handleTLBR(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx) { runtime->handleTLBR(rdram, ctx); }
+    void handleTLBWI(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx) { runtime->handleTLBWI(rdram, ctx); }
+    void handleTLBWR(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx) { runtime->handleTLBWR(rdram, ctx); }
+    void handleTLBP(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx) { runtime->handleTLBP(rdram, ctx); }
+    void clearLLBit(PS2Runtime *runtime, R5900Context *ctx) { runtime->clearLLBit(ctx); }
+    void kickGifDmaChainFromMMIO(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t dPcrValue,
+                                 uint32_t dStatValue, uint32_t tadr, uint32_t chcr)
+    {
+        runtime->kickGifDmaChainFromMMIO(rdram, ctx, dPcrValue, dStatValue, tadr, chcr);
+    }
+    uint8_t Load8(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { return runtime->Load8(rdram, ctx, vaddr); }
+    uint16_t Load16(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { return runtime->Load16(rdram, ctx, vaddr); }
+    uint32_t Load32(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { return runtime->Load32(rdram, ctx, vaddr); }
+    uint64_t Load64(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { return runtime->Load64(rdram, ctx, vaddr); }
+    __m128i Load128(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { return runtime->Load128(rdram, ctx, vaddr); }
+    void Store8(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value) { runtime->Store8(rdram, ctx, vaddr, value); }
+    void Store16(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value) { runtime->Store16(rdram, ctx, vaddr, value); }
+    void Store32(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value) { runtime->Store32(rdram, ctx, vaddr, value); }
+    void Store64(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value) { runtime->Store64(rdram, ctx, vaddr, value); }
+    void Store128(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m128i value) { runtime->Store128(rdram, ctx, vaddr, value); }
 }

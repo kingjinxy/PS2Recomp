@@ -2,6 +2,7 @@
 #include "runtime/ps2_memory.h"
 #include "ps2_endian.h"
 #include "runtime/ps2_vif_thread.h"
+#include "runtime/ps2_vu1.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
 #include "ps2_log.h"
@@ -2279,6 +2280,8 @@ void PS2Memory::processPendingTransfers()
                         processVIF1Data(c.data.data(), static_cast<uint32_t>(c.data.size()));
                     else
                         submitGifPacket(GifPathId::Path3, c.data.data(), static_cast<uint32_t>(c.data.size()), false);
+                if (ps2vif::worker->queued() == 1) // the last job: when the EE sees the worker idle, VU1 is too
+                    vu1Wait();
                 if (m_gifArbiter)
                     m_gifArbiter->drain();
             };
@@ -2348,6 +2351,7 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
 {
     if (m_path3Masked || m_path3MaskedFifo.empty())
         return;
+    vu1Wait();
 
     auto emit = [&](const uint8_t *packetData, uint32_t packetSize)
     {
@@ -2372,6 +2376,8 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
 {
     if (!data || sizeBytes < 16)
         return;
+    if (pathId != GifPathId::Path1)
+        vu1Wait(); // PATH1 packets of a VU1 run still in flight go first
 
     if (pathId == GifPathId::Path3)
     {

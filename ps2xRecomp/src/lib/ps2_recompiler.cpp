@@ -103,11 +103,8 @@ namespace ps2recomp
         {
             output << "#include <stdexcept>\n";
             output << "#include <ps2_recompiled_functions.h>\n\n";
-            output << "#include \"ps2_runtime_macros.h\"\n";
-            output << "#include \"ps2_runtime.h\"\n";
+            output << "#include \"ps2_runtime_macros.h\"\n"; // ps2_guest.h: all the runtime generated code may see
             output << "#include <ps2_recompiled_stubs.h>\n";
-            output << "#include \"ps2_syscalls.h\"\n";
-            output << "#include \"ps2_stubs.h\"\n";
             output << "#ifdef _DEBUG\n";
             output << "#include \"ps2_log.h\"\n";
             output << "#endif\n";
@@ -1425,9 +1422,7 @@ namespace ps2recomp
                         }
 
                         std::stringstream stubFile;
-                        stubFile << "#include \"ps2_runtime.h\"\n";
-                        stubFile << "#include \"ps2_syscalls.h\"\n";
-                        stubFile << "#include \"ps2_stubs.h\"\n";
+                        stubFile << "#include \"ps2_guest.h\"\n";
                         stubFile << "#ifdef _DEBUG\n";
                         stubFile << "#include \"ps2_log.h\"\n";
                         stubFile << "#endif\n";
@@ -1881,8 +1876,7 @@ namespace ps2recomp
 
             ss << "#pragma once\n\n";
             ss << "#include <cstdint>\n";
-            ss << "#include \"ps2_runtime.h\"\n";
-            ss << "#include \"ps2_syscalls.h\"\n\n";
+            ss << "#include \"ps2_guest.h\"\n\n";
             // ss << "namespace ps2recomp {\n";
             // ss << "namespace stubs {\n\n";
 

@@ -90,6 +90,18 @@ namespace ps2prof
     // every millisecond into 256-byte buckets of the guest address space; report() prints the busiest ones.
     inline std::atomic<const volatile uint32_t *> eePc{nullptr};
     inline uint32_t pcHist[1u << 17];
+    // The same samples per instruction, for the main program (0x100000-0x300000) and the overlay area
+    // (0x1e00000-0x1f00000): printed in full, cumulative, every sixth report, as "[pcx] address:count" pairs.
+    inline uint32_t pcMain[0x200000 / 4], pcOverlay[0x100000 / 4];
+    inline const uint8_t *guestRam = nullptr; // for the overlay entries' instruction words (overlays share addresses)
+    inline uint32_t *pcExact(uint32_t pc)
+    {
+        if (pc - 0x100000u < 0x200000u)
+            return &pcMain[(pc - 0x100000u) / 4];
+        if (pc - 0x1e00000u < 0x100000u)
+            return &pcOverlay[(pc - 0x1e00000u) / 4];
+        return nullptr;
+    }
     inline void startSampler()
     {
         new Ps2Thread([] { // never joined or destroyed
@@ -97,7 +109,12 @@ namespace ps2prof
             {
                 usleep(1000);
                 if (const volatile uint32_t *p = eePc.load(std::memory_order_relaxed))
-                    ++pcHist[(*p >> 8) & ((1u << 17) - 1)];
+                {
+                    const uint32_t pc = *p;
+                    ++pcHist[(pc >> 8) & ((1u << 17) - 1)];
+                    if (uint32_t *at = pcExact(pc))
+                        ++*at;
+                }
             }
         });
     }
@@ -208,6 +225,36 @@ namespace ps2prof
                 out += '\n';
                 std::fill(std::begin(pcHist), std::end(pcHist), 0u);
             }
+            static unsigned reports = 0;
+            if (++reports % 6 == 0)
+            {
+                std::string line;
+                unsigned n = 0;
+                auto dump = [&](const uint32_t *hist, size_t count, uint32_t base)
+                {
+                    for (size_t k = 0; k < count; ++k)
+                        if (hist[k])
+                        {
+                            std::snprintf(buf, sizeof buf, " %x:%u", base + static_cast<uint32_t>(k) * 4, hist[k]);
+                            line += buf;
+                            if (++n % 24 == 0)
+                                out += "[pcx]" + line + '\n', line.clear();
+                        }
+                };
+                dump(pcMain, std::size(pcMain), 0x100000u);
+                for (size_t k = 0; k < std::size(pcOverlay); ++k) // with the instruction now loaded there
+                    if (pcOverlay[k] && guestRam)
+                    {
+                        const uint8_t *w = guestRam + 0x1e00000u + k * 4; // guest memory is little-endian
+                        const uint32_t word = w[0] | w[1] << 8 | w[2] << 16 | static_cast<uint32_t>(w[3]) << 24;
+                        std::snprintf(buf, sizeof buf, " %x:%u:%08x", 0x1e00000u + static_cast<uint32_t>(k) * 4, pcOverlay[k], word);
+                        line += buf;
+                        if (++n % 24 == 0)
+                            out += "[pcx]" + line + '\n', line.clear();
+                    }
+                if (!line.empty())
+                    out += "[pcx]" + line + '\n';
+            }
         }
         {
             static const char *const kinds[9] = {"submit", "clut", "begin-xfer", "upload", "tex-flush", "clear", "write-vram", "finish", "display"};
@@ -243,6 +290,7 @@ namespace ps2prof
     {
         if (!s.on)
             return;
+        guestRam = rdram;
         ++s.vblanks;
         const uint64_t now = ticks();
         const uint8_t *p = rdram + s.frameAddr;

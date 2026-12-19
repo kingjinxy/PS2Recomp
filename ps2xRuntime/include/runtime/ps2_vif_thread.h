@@ -40,6 +40,7 @@ namespace ps2vif
         // GS backend before that kick's drawing has.
         const GSRegisters *displayRegisters() const { return &m_shown; }
         bool busy() const { return m_tail.load(std::memory_order_acquire) != m_head.load(std::memory_order_acquire); }
+        uint64_t queued() const { return m_head.load(std::memory_order_acquire) - m_tail.load(std::memory_order_acquire); }
 
         // Set once before the first submit, on the EE thread.
         std::function<void(const std::vector<Chunk> &)> process;

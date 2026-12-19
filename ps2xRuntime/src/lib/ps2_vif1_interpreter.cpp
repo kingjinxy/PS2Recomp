@@ -1,6 +1,8 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_prof.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_vu1.h"
+extern uint32_t g_vu1VifWrote[]; // ps2_vu1_core.cpp
 #include "ps2_endian.h"
 #include "runtime/ps2_dropped.h"
 #include <cstring>
@@ -102,8 +104,9 @@ namespace
     }
 
     // Writes one UNPACK into VU data memory. vuAddr is in quadwords and wraps at addrMask.
+    // written: if set, a bit per quadword the unpack writes.
     void vifUnpack(VIFRegisters &regs, uint8_t *vuData, uint32_t addrMask, uint32_t vuAddr,
-                   uint8_t opcode, bool zeroExtend, uint8_t num, const uint8_t *srcBase)
+                   uint8_t opcode, bool zeroExtend, uint8_t num, const uint8_t *srcBase, uint32_t *written = nullptr)
     {
         const uint8_t vn = (opcode >> 2) & 0x3;
         const uint8_t vl = opcode & 0x3;
@@ -135,6 +138,8 @@ namespace
         }
 
         const uint32_t destOff = destVec * 16u;
+        if (written)
+            written[destVec / 32u] |= 1u << (destVec % 32u);
 
         uint32_t lanes[4] = {0u, 0u, 0u, 0u};
         Ps2LoadArr<uint32_t>(lanes, vuData + destOff, 4);
@@ -621,10 +626,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         }
         else if (opcode == VIF_FLUSHE || opcode == VIF_FLUSH || opcode == VIF_FLUSHA)
         {
+            vu1Wait(); // what VU1 wrote must be in place before the VIF writes again
             continue;
         }
         else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF)
         {
+            vu1Wait();
             uint32_t startPC = (uint32_t)imm * 8u;
 
             const uint32_t runTop = vif1_regs.tops & 0x3FFu;
@@ -645,6 +652,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         }
         else if (opcode == VIF_MSCNT)
         {
+            vu1Wait();
             const uint32_t runTop = vif1_regs.tops & 0x3FFu;
             const uint32_t runItop = vif1_regs.itops & 0x3FFu;
             vif1_regs.top = runTop;
@@ -706,6 +714,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 stash();
                 break;
             }
+            vu1Wait();
             if (m_vu1Code && destAddr < PS2_VU1_CODE_SIZE && mpgBytes > 0)
             {
                 uint32_t copyBytes = mpgBytes;
@@ -750,7 +759,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 vuAddr += vif1_regs.tops & 0x3FFu;
             if (m_vu1Data)
                 vifUnpack(vif1_regs, m_vu1Data, PS2_VU1_DATA_SIZE / 16u - 1u, vuAddr,
-                          opcode, (imm & 0x4000u) != 0u, num, data + pos);
+                          opcode, (imm & 0x4000u) != 0u, num, data + pos, g_vu1Pending ? g_vu1VifWrote : nullptr);
             pos += totalBytes;
             continue;
         }

@@ -1547,12 +1547,94 @@ void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
     m_stopRequested = true;
 }
 
+namespace
+{
+    Vu1Translated g_trs[2]; // per unit: VU0 and VU1 can run at the same time
+}
+uint32_t g_vu1VifWrote[0x4000 / 16 / 32]; // quadwords the VIF wrote while a run was in flight (ps2_vif1_interpreter.cpp)
+
+void VU1Interpreter::finishPending()
+{
+    Pending *const p = m_pending;
+    if (!p)
+        return;
+    m_pending = nullptr, g_vu1Pending = nullptr;
+    Vu1Translated &tr = g_trs[1];
+    const uint32_t size = std::min<uint32_t>(p->dataSize, sizeof p->before);
+    const bool ok = g_vu1Wait(p->code, tr) && tr.cycles < p->maxCycles;
+
+    // PS2X_VU_ASYNC_CHECK: when the VIF wrote data memory during the run, run it again on that data (as if the VIF
+    // had written first). Any difference means the run read what the VIF wrote, and the result would depend on timing.
+    static const bool check = std::getenv("PS2X_VU_ASYNC_CHECK") != nullptr;
+    if (ok && check && std::memcmp(p->data, p->before, size))
+    {
+        static Vu1Translated alt;
+        static uint64_t raced = 0, differ = 0;
+        alt.state = p->start, alt.cycles = 0, alt.packets.clear(), alt.sizes.clear();
+        std::memcpy(alt.data, p->data, size);
+        if (g_vu1Translated(p->code, alt))
+        {
+            bool same = alt.cycles == tr.cycles && alt.sizes == tr.sizes && alt.packets == tr.packets &&
+                        !std::memcmp(&alt.state, &tr.state, sizeof alt.state);
+            for (uint32_t k = 0; k < size && same; k += 16)
+                if (std::memcmp(tr.data + k, p->before + k, 16) || std::memcmp(alt.data + k, p->data + k, 16))
+                    same = !std::memcmp(tr.data + k, alt.data + k, 16);
+            ++raced;
+            if (!same && ++differ <= 20)
+                std::cerr << "[vu1-async] run at pc 0x" << std::hex << p->start.pc << std::dec
+                          << " depends on what the VIF wrote during it" << std::endl;
+            if (raced % 1000 == 0)
+                std::cerr << "[vu1-async] check: " << raced << " runs overlapped VIF writes, " << differ << " differed" << std::endl;
+        }
+    }
+
+    const uint8_t *result = tr.data;
+    alignas(16) static uint8_t redo[0x4000];
+    if (ok)
+    {
+        tr.state.cycles = m_cycle + tr.cycles;
+        m_state = tr.state;
+        m_cycle = m_state.cycles;
+        m_workingClip = m_state.clip;
+    }
+    else
+    {
+        // The interpreter does the run from where it started, on the data memory it found (m_state is still p->start).
+        std::memcpy(redo, p->before, size);
+        m_noTranslate = true;
+        run(p->code, p->codeSize, redo, p->dataSize, *p->gs, p->memory, p->maxCycles);
+        m_noTranslate = false;
+        result = redo;
+    }
+    // What the run wrote, except where the VIF wrote since: done one after the other, the VIF's write would have
+    // come last. A quadword both wrote is reported: if the VIF wrote only some of its words, the run's other words
+    // are lost (the VIF's unpack started from the data memory as it was before the run).
+    static uint64_t bothWrote = 0;
+    for (uint32_t k = 0; k < size; k += 16)
+        if (std::memcmp(result + k, p->before + k, 16))
+        {
+            const uint32_t q = k / 16;
+            if (!(g_vu1VifWrote[q / 32] & (1u << (q % 32))))
+                std::memcpy(p->data + k, result + k, 16);
+            else if (++bothWrote <= 20 || bothWrote % 1000 == 0)
+                std::cerr << "[vu1-async] the run at pc 0x" << std::hex << p->start.pc << " and the VIF both wrote quadword 0x"
+                          << q << std::dec << " (" << bothWrote << " so far)" << std::endl;
+        }
+    if (ok)
+    {
+        const uint8_t *packet = tr.packets.data();
+        for (uint32_t bytes : tr.sizes)
+            p->memory->submitGifPacket(GifPathId::Path1, packet, bytes), packet += bytes;
+    }
+}
+
 void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
                              uint8_t *vuData, uint32_t dataSize,
                              GS &gs, PS2Memory *memory,
                              uint32_t startPC, uint32_t top, uint32_t itop,
                              uint32_t maxCycles)
 {
+    finishPending();
     resetScheduler();
     m_state.pc = startPC & microAddressMask();
     m_state.ebit = false;
@@ -1576,6 +1658,7 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
                             GS &gs, PS2Memory *memory,
                             uint32_t top, uint32_t itop, uint32_t maxCycles)
 {
+    finishPending();
     m_state.top = top;
     m_state.itop = itop;
     m_state.stoppedByD = false;
@@ -1599,12 +1682,12 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
     static const bool translate = !std::getenv("PS2X_VU_INTERPRET");
     static const bool verify = std::getenv("PS2X_VU_VERIFY") != nullptr;
-    static Vu1Translated trs[2], seens[2]; // per unit: VU0 and VU1 can run at the same time
-    Vu1Translated &tr = trs[m_unit == Unit::VU1], &seen = seens[m_unit == Unit::VU1];
+    static Vu1Translated seens[2];
+    Vu1Translated &tr = g_trs[m_unit == Unit::VU1], &seen = seens[m_unit == Unit::VU1];
     bool verifying = false;
     const Vu1TranslatedFn hook = m_unit == Unit::VU1 ? g_vu1Translated : g_vu0Translated;
     const uint32_t memSize = m_unit == Unit::VU1 ? 0x4000u : 0x1000u;
-    if (hook && translate)
+    if (hook && translate && !m_noTranslate)
     {
         static uint64_t runs = 0, translated = 0;
         if (++runs % 100000 == 0)
@@ -1616,6 +1699,23 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
             std::memcpy(tr.data, vuData, memSize);
             tr.cycles = 0;
             tr.packets.clear(), tr.sizes.clear();
+            static const bool sync = std::getenv("PS2X_VU_SYNC") != nullptr;
+            if (asyncOk && !verify && !sync && g_vu1Start && m_unit == Unit::VU1)
+            {
+                static Pending pending;
+                pending = {vuCode, vuData, codeSize, dataSize, maxCycles, &gs, memory, m_state, {}};
+                std::memcpy(pending.before, vuData, memSize);
+                if (g_vu1Start(vuCode, tr))
+                {
+                    m_pending = &pending;
+                    std::fill(std::begin(g_vu1VifWrote), std::end(g_vu1VifWrote), 0u);
+                    g_vu1Pending = this;
+                    if (useVuRounding && previousRoundingMode != -1)
+                        std::fesetround(previousRoundingMode);
+                    return;
+                }
+                std::memcpy(tr.data, vuData, memSize), tr.state = m_state; // start may have changed them
+            }
             // A translation does not count cycles against the budget, so a run that would be cut off is interpreted.
             if (hook(vuCode, tr) && tr.cycles < maxCycles)
             {

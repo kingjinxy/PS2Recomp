@@ -303,6 +303,10 @@ namespace
             setenv("PS2X_STUB_CONTINUE", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_verify", F_OK) == 0)
                 setenv("PS2X_VU_VERIFY", "1", 0);
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_sync", F_OK) == 0)
+                setenv("PS2X_VU_SYNC", "1", 0);
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_async_check", F_OK) == 0)
+                setenv("PS2X_VU_ASYNC_CHECK", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", F_OK) == 0)
                 setenv("PS2X_PAD_REPLAY", "/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/auto_input", F_OK) == 0)

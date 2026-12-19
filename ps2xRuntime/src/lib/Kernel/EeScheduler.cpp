@@ -156,6 +156,28 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     publishSnapshot();
 }
 
+// Profiler: time from a guest-thread switch's throw to the dispatcher's catch, printed every 5 s.
+static uint64_t g_throwT;
+static void noteCatch()
+{
+    if (!ps2prof::s.on || !g_throwT)
+        return;
+    static uint64_t sum, n;
+    static auto since = std::chrono::steady_clock::now();
+    static uint64_t since0 = ps2prof::ticks();
+    const uint64_t t = ps2prof::ticks();
+    sum += t - g_throwT, ++n, g_throwT = 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - since > std::chrono::seconds(5))
+    {
+        const double secs = std::chrono::duration<double>(now - since).count();
+        const double msPerTick = secs * 1000.0 / double(t - since0);
+        std::cerr << "[prof]   throw->catch " << sum * msPerTick / secs << " ms/s, " << n / secs << "/s, "
+                  << (n ? sum * msPerTick * 1000.0 / n : 0) << " us each" << std::endl;
+        sum = n = 0, since = now, since0 = t;
+    }
+}
+
 void EeScheduler::run()
 {
     assertExecutor();
@@ -213,6 +235,7 @@ void EeScheduler::run()
             }
             catch (const EeDispatcherTransfer &)
             {
+                noteCatch();
             }
             if (m_currentThreadId == 0)
             {
@@ -313,6 +336,7 @@ void EeScheduler::run()
         }
         catch (const EeDispatcherTransfer &)
         {
+            noteCatch();
             m_guestExecuting.store(false, std::memory_order_release);
             m_insideInterrupt = false;
         }
@@ -558,6 +582,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
         m_runtime.guestFree(ownedStack);
     }
     publishSnapshot();
+    g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
 
@@ -852,6 +877,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
     m_rescheduleRequested = false;
     m_timeSliceExpired = false;
     publishSnapshot();
+    g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
 
@@ -1155,6 +1181,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     invocation.sequence = ++m_invocationSequence;
     owner->invocations.push_back(std::move(invocation));
     publishSnapshot();
+    g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
 
@@ -1174,6 +1201,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
         owner->invocations.push_back(std::move(*it));
     }
     publishSnapshot();
+    g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
 
@@ -1727,6 +1755,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
     self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
     m_currentThreadId = 0;
     publishSnapshot();
+    g_throwT = ps2prof::ticks();
     throw EeDispatcherTransfer{};
 }
 

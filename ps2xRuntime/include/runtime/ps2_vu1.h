@@ -53,6 +53,9 @@ struct Vu1Translated
 };
 using Vu1TranslatedFn = bool (*)(const uint8_t *code, Vu1Translated &io);
 inline Vu1TranslatedFn g_vu1Translated = nullptr;
+// Optional, on the VIF thread only: start a translated run elsewhere (start; false if it cannot) and collect it later
+// (wait; false if the run has to be interpreted). In between, nothing but io's owner may touch io.
+inline Vu1TranslatedFn g_vu1Start = nullptr, g_vu1Wait = nullptr;
 
 class VU1Interpreter
 {
@@ -77,6 +80,12 @@ public:
                 uint8_t *vuData, uint32_t dataSize,
                 GS &gs, PS2Memory *memory = nullptr,
                 uint32_t top = 0, uint32_t itop = 0, uint32_t maxCycles = 65536);
+
+    // A run started with g_vu1Start goes on while the VIF works on; this ends it as if it had run at once: registers,
+    // the data memory it wrote and its PATH1 packets. vu1Wait() (below) must come before anything that could see the
+    // difference: VU1 itself, MPG, FLUSH*, other GIF paths, the EE.
+    bool asyncOk = false; // set by the caller for runs nobody reads back at once (the VIF thread's)
+    void finishPending();
 
     VU1State &state() { return m_state; }
     const VU1State &state() const { return m_state; }
@@ -290,6 +299,26 @@ private:
     void recordViWriteForBranch(uint8_t reg, int32_t oldValue);
     void reportReservedInstruction(bool upper, uint32_t instruction);
     float broadcast(const float *vf, uint8_t bc);
+
+    struct Pending // the run g_vu1Start started
+    {
+        uint8_t *code, *data;
+        uint32_t codeSize, dataSize, maxCycles;
+        GS *gs;
+        PS2Memory *memory;
+        VU1State start;
+        alignas(16) uint8_t before[0x4000]; // data memory as the run found it
+    };
+    Pending *m_pending = nullptr;
+    bool m_noTranslate = false;
 };
+
+// The unit with a run in flight, if any. Only the VIF thread starts and ends runs.
+inline VU1Interpreter *g_vu1Pending = nullptr;
+inline void vu1Wait()
+{
+    if (g_vu1Pending)
+        g_vu1Pending->finishPending();
+}
 
 #endif
