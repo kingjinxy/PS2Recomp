@@ -16,8 +16,10 @@
 
 namespace ps2prof
 {
-    enum Cat { EE, DMA, VU0, VU1, SPU, GS, TEX, GSWAIT, IDLE, COUNT };
-    inline const char *const kNames[COUNT] = {"ee", "dma/vif", "vu0", "vu1", "spu-wait", "gs", "tex-decode", "wait", "idle"};
+    enum Cat { EE, DMA, VU0, VU1, SPU, GS, TEX, GSWAIT, IDLE, MMIO, SYSCALL, SCHED, IOP, EVENTS, COUNT };
+    inline const char *const kNames[COUNT] = {"ee", "dma/vif", "vu0", "vu1", "spu-wait", "gs", "tex-decode", "wait", "idle",
+                                              "mmio", "syscall", "sched", "iop", "events"};
+    inline uint64_t guestCalls = 0, checkpoints = 0; // game thread only: dispatchGuestBranch and eeCheckpointDue calls
     enum Slot { GameThread, VifThread, GsThread, SLOTS };
 
     inline uint64_t ticks()

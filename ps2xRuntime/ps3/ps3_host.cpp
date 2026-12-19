@@ -644,6 +644,22 @@ extern "C" clock_t clock()
 #include <sys/sem.h>
 // PSL1GHT passes a timeout of 0 ("poll", which libpthread uses to clean up after a timed-out wait) to lv2, where 0
 // means wait forever. Linked with -Wl,--wrap=pte_osSemaphorePend.
+// This toolchain's libsupc++ keeps the C++ exception state (caught-exception stack, uncaught count) in one global for
+// the whole process. With the game, VIF and GS threads all able to throw, give each thread its own. Linked with
+// -Wl,--wrap=__cxa_get_globals,--wrap=__cxa_get_globals_fast. Same 16-byte layout as libsupc++'s __cxa_eh_globals.
+namespace
+{
+    struct EhGlobals
+    {
+        void *caughtExceptions;
+        unsigned int uncaughtExceptions;
+    };
+    static_assert(sizeof(EhGlobals) == 16, "libsupc++ __cxa_eh_globals layout");
+    thread_local EhGlobals t_ehGlobals{};
+}
+extern "C" void *__wrap___cxa_get_globals() { return &t_ehGlobals; }
+extern "C" void *__wrap___cxa_get_globals_fast() { return &t_ehGlobals; }
+
 extern "C" int __real_pte_osSemaphorePend(sys_sem_t sem, unsigned int *timeoutMs);
 extern "C" int __wrap_pte_osSemaphorePend(sys_sem_t sem, unsigned int *timeoutMs)
 {

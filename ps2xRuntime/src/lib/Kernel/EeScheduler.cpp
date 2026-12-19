@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <cassert>
 #include <cstring>
@@ -421,7 +422,7 @@ namespace
         PS2Runtime::RecompiledFunction fn = nullptr;
         R5900Context *ctx = nullptr;
         uint32_t parkPc = 0;
-        double parkedUs = 0; // total time spent parked, for the syscall profile
+        uint64_t parkedTicks = 0; // total time spent parked (ps2prof::ticks), for the syscall profile
         std::exception_ptr error;
     };
 
@@ -475,6 +476,34 @@ namespace
     // Runs fn on the thread's fiber, or resumes the fiber where it parked. Returns when the code returns, throws, parks.
     void runOnFiber(int id, PS2Runtime::RecompiledFunction fn, R5900Context &ctx)
     {
+        static const bool costs = [] { // what basic operations cost on this machine, once
+            using clock = std::chrono::steady_clock;
+            constexpr int n = 10000;
+            std::mutex m;
+            volatile uint64_t sink = 0;
+            const uint64_t t0 = ps2prof::ticks();
+            for (int i = 0; i < n; ++i)
+                sink = sink + static_cast<uint64_t>(clock::now().time_since_epoch().count());
+            const uint64_t t1 = ps2prof::ticks();
+            for (int i = 0; i < n; ++i)
+                m.lock(), m.unlock();
+            const uint64_t t2 = ps2prof::ticks();
+            for (int i = 0; i < n; ++i)
+            {
+                void *p = std::malloc(64);
+                sink = sink + reinterpret_cast<uintptr_t>(p);
+                std::free(p);
+            }
+            const uint64_t t3 = ps2prof::ticks();
+            for (int i = 0; i < n; ++i)
+                sink = sink + ps2prof::ticks();
+            const uint64_t t4 = ps2prof::ticks();
+            const double us = 1e6 / 79.8e6 / n; // timebase 79.8 MHz
+            std::cerr << "[prof]   costs (us): steady_clock::now " << (t1 - t0) * us << ", mutex lock+unlock " << (t2 - t1) * us
+                      << ", malloc+free " << (t3 - t2) * us << ", timebase read " << (t4 - t3) * us << std::endl;
+            return true;
+        }();
+        (void)costs;
         Fiber &f = g_fibers[id];
         if (f.state == Fiber::Parked && (f.ctx != &ctx || ctx.pc != f.parkPc))
         {
@@ -540,9 +569,9 @@ namespace
             return false;
         ++g_parks;
         f->state = Fiber::Parked, f->result = Fiber::Gave, f->parkPc = f->ctx->pc;
-        const auto t0 = std::chrono::steady_clock::now();
+        const uint64_t t0 = ps2prof::ticks();
         ps2FiberSwap(&f->sp, g_dispatchSp);
-        f->parkedUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        f->parkedTicks += ps2prof::ticks() - t0;
         return true;
     }
 
@@ -553,9 +582,9 @@ namespace
             it->second.state = Fiber::Fresh; // its frames are abandoned: the code after the park never runs
     }
 }
-double ps2FiberParkedUs() { return g_fiber ? g_fiber->parkedUs : 0.0; }
+uint64_t ps2FiberParkedTicks() { return g_fiber ? g_fiber->parkedTicks : 0u; }
 #else
-double ps2FiberParkedUs() { return 0.0; }
+uint64_t ps2FiberParkedTicks() { return 0u; }
 namespace
 {
     constexpr void *g_fiber = nullptr;
@@ -621,6 +650,7 @@ void EeScheduler::run()
 
     while (!m_stopRequested.load(std::memory_order_acquire))
     {
+        ps2prof::Scope profSched(ps2prof::SCHED); // the dispatcher's own work; guest code is ee
         processPendingEvents();
         if (m_stopRequested.load(std::memory_order_acquire))
         {
@@ -765,6 +795,7 @@ void EeScheduler::run()
         {
             m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
             m_guestExecuting.store(true, std::memory_order_release);
+            ps2prof::Scope profGuest(ps2prof::EE);
 #ifdef __powerpc64__
             if (fibersOn() && running->invocations.empty())
                 g_fiberRdram = m_rdram, g_fiberRuntime = &m_runtime, runOnFiber(running->id, function, context);
@@ -893,6 +924,7 @@ void EeScheduler::flushIopCycles() noexcept
     }
     const uint64_t pending = m_iopPendingEeCycles;
     m_iopPendingEeCycles = 0u;
+    ps2prof::Scope prof(ps2prof::IOP);
     m_runtime.advanceIopEeCycles(pending);
 }
 
@@ -2278,6 +2310,19 @@ void EeScheduler::applyPendingPreemption()
 void EeScheduler::processPendingEvents()
 {
     assertExecutor();
+    // Nothing posted, no timer interrupt and no deadline due by cycle count: the full pass below would only recompute
+    // the same next deadline, find no events and clear the already clear flag. It takes the event mutex three times
+    // and reads the clock, which on the PS3 cost about 70 ms of the game thread per frame.
+    if (!m_checkpointPending.load(std::memory_order_acquire) && m_pendingEeTimerInterrupts == 0u)
+    {
+        const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
+        if (nextEventCycle == 0u || m_eeCycle < nextEventCycle)
+        {
+            applyPendingPreemption();
+            return;
+        }
+    }
+    ps2prof::Scope prof(ps2prof::EVENTS);
     processDueDeadlines();
     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
     m_pendingEeTimerInterrupts = 0u;
