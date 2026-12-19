@@ -7,6 +7,10 @@
 #include <sysmodule/sysmodule.h>
 #include <unistd.h>
 #include <cstdio>
+#include <typeinfo>
+#include <chrono>
+void ps2Bench(double timebaseHz);
+#include "runtime/ee_scheduler.h"
 #include <cstdlib>
 #include "runtime/ps2_prof.h"
 extern "C"
@@ -307,6 +311,20 @@ namespace
                 setenv("PS2X_VU_SYNC", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/no_fibers", F_OK) == 0)
                 setenv("PS2X_NO_FIBERS", "1", 0);
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/bench", F_OK) == 0)
+            {
+                // Generated-code pattern timings (tools/ppu_bench.cpp), then quit.
+                std::freopen("/dev_hdd0/game/SH2PS3000/USRDIR/sh2.err.log", "w", stderr);
+                const auto c0 = std::chrono::steady_clock::now();
+                const uint64_t t0 = __builtin_ppc_get_timebase();
+                usleep(200000);
+                const double hz = double(__builtin_ppc_get_timebase() - t0) /
+                                  std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count();
+                std::fprintf(stderr, "[bench] timebase %.0f Hz\n", hz);
+                ps2Bench(hz);
+                std::fflush(stderr);
+                std::exit(0);
+            }
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_async_check", F_OK) == 0)
                 setenv("PS2X_VU_ASYNC_CHECK", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", F_OK) == 0)
@@ -659,6 +677,15 @@ namespace
 }
 extern "C" void *__wrap___cxa_get_globals() { return &t_ehGlobals; }
 extern "C" void *__wrap___cxa_get_globals_fast() { return &t_ehGlobals; }
+
+// Logs every throw except the scheduler's own transfer, to find stray exceptions.
+extern "C" [[noreturn]] void __real___cxa_throw(void *, std::type_info *, void (*)(void *));
+extern "C" [[noreturn]] void __wrap___cxa_throw(void *obj, std::type_info *tinfo, void (*dest)(void *))
+{
+    if (*tinfo != typeid(EeDispatcherTransfer))
+        std::fprintf(stderr, "[throw] %s from %p\n", tinfo->name(), __builtin_return_address(0));
+    __real___cxa_throw(obj, tinfo, dest);
+}
 
 extern "C" int __real_pte_osSemaphorePend(sys_sem_t sem, unsigned int *timeoutMs);
 extern "C" int __wrap_pte_osSemaphorePend(sys_sem_t sem, unsigned int *timeoutMs)

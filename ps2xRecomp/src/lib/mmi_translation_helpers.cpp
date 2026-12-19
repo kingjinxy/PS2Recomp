@@ -111,6 +111,9 @@ namespace ps2recomp
         case MMI1_PEXTUH:
             return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PEXTUH(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
         case MMI1_PADDUB:
+            // paddub rd, rs, $zero is the compiler's 128-bit move: a saturating add of 0 is a copy.
+            if (rt == 0)
+                return fmt::format("SET_GPR_VEC(ctx, {}, GPR_VEC(ctx, {}));", rd, rs);
             return fmt::format("SET_GPR_VEC(ctx, {}, _mm_adds_epu8(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
         case MMI1_PSUBUB:
             return fmt::format("SET_GPR_VEC(ctx, {}, _mm_subs_epu8(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);

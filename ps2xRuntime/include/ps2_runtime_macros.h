@@ -252,23 +252,21 @@ PS2_FLOAT_NOINLINE inline float ps2_frsqrt_slow(float a, float b)
 }
 
 // True when a, b and the host result r are all normal numbers, so r is also the PS2 result.
+inline bool ps2_fnormal(float r)
+{
+    const float m = __builtin_fabsf(r);
+    return (m >= 0x1p-126f) & (m <= 0x1.fffffep127f);
+}
+
 inline bool ps2_fall_normal(float a, float b, float r)
 {
-    // Doubling drops the sign; adding one exponent step wraps exponent 255 round to 0 next to exponent 0.
-    const uint32_t sa = std::bit_cast<uint32_t>(a) * 2u + 0x01000000u;
-    const uint32_t sb = std::bit_cast<uint32_t>(b) * 2u + 0x01000000u;
-    const uint32_t sr = std::bit_cast<uint32_t>(r) * 2u + 0x01000000u;
-    uint32_t lowest = sa < sb ? sa : sb;
-    lowest = lowest < sr ? lowest : sr;
-    return lowest >= 0x02000000u;
+    // Exponent 1..254 is 2^-126 <= |x| <= FLT_MAX; NaN fails both compares. Float compares avoid moving the bits to
+    // an integer register, which the PPU can only do through memory (a load-hit-store stall).
+    return ps2_fnormal(a) & ps2_fnormal(b) & ps2_fnormal(r);
 }
 
 // The same test on the result alone. An exponent-255 operand always leaves exponent 255 in the host result
 // of an addition, subtraction or multiplication (Inf or NaN), so this finds those operands as well.
-inline bool ps2_fnormal(float r)
-{
-    return (std::bit_cast<uint32_t>(r) * 2u + 0x01000000u) >= 0x02000000u;
-}
 
 inline float ps2_fadd(float a, float b)
 {
@@ -341,12 +339,24 @@ PS2_FLOAT_NOINLINE inline __m128 ps2_vslow(__m128 a, __m128 b, Ps2VecOp op)
 // path. Results with exponent 0 are flushed to +-0.
 inline __m128 ps2_vfinish(__m128 a, __m128 b, __m128 r, Ps2VecOp op)
 {
+#ifdef PS2X_PLATFORM_PS3
+    // Same test in float registers: the PPU moves floats to integer registers only through memory (load-hit-store).
+    // Exponent 255 is !(|x| <= FLT_MAX); exponent 0 is |x| < 2^-126, and x * 0 is +-0 with x's sign.
+    for (int i = 0; i < 4; ++i)
+        if (!(__builtin_fabsf(r.f[i]) <= 0x1.fffffep127f))
+            return ps2_vslow(a, b, op);
+    for (int i = 0; i < 4; ++i)
+        if (__builtin_fabsf(r.f[i]) < 0x1p-126f)
+            r.f[i] *= 0.0f;
+    return r;
+#else
     const __m128i expMask = _mm_set1_epi32(0x7F800000);
     const __m128i rexp = _mm_and_si128(_mm_castps_si128(r), expMask);
     if (_mm_movemask_epi8(_mm_cmpeq_epi32(rexp, expMask)) != 0)
         return ps2_vslow(a, b, op);
     const __m128i flush = _mm_and_si128(_mm_cmpeq_epi32(rexp, _mm_setzero_si128()), _mm_set1_epi32(0x7FFFFFFF));
     return _mm_castsi128_ps(_mm_andnot_si128(flush, _mm_castps_si128(r)));
+#endif
 }
 
 inline __m128 ps2_vadd(__m128 a, __m128 b)
