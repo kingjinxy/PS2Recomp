@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "runtime/gs/gs_backend.h"
+#include "runtime/gs/gs_core.h"
 
 struct GSDebugSnapshot
 {
@@ -97,8 +98,10 @@ struct GSDebugHistoryEntry
     bool usedPreferred = false;
 };
 
-class GS
+class GS : public GSCore<GS>
 {
+    friend class GSCore<GS>;
+
 public:
     GS();
     ~GS() = default;
@@ -151,15 +154,12 @@ public:
 
 private:
     void snapshotVRAM();
-    void writeRegisterUnlocked(uint8_t regAddr, uint64_t value);
-    void writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi);
     void uploadImageNativeUnlocked(uint64_t bitbltbuf,
                                    uint64_t trxpos,
                                    uint64_t trxreg,
                                    uint64_t trxdir,
                                    const uint8_t *data,
                                    uint32_t sizeBytes);
-    void vertexKick(bool drawing);
 
     void recordDebugEventUnlocked(GSDebugHistoryEntry entry);
     GSDebugHistoryEntry makeDebugEventUnlocked(GSDebugEventKind kind) const;
@@ -170,8 +170,18 @@ private:
     void recordPresentDebugEventUnlocked(uint32_t displayFbp, uint32_t sourceFbp, uint32_t width, uint32_t height, bool usedPreferred);
 
     void processImageData(const uint8_t *data, uint32_t sizeBytes);
+    // GSCore's outputs (gs_core.h)
+    bool coreCanDraw() const { return m_backend != nullptr; }
+    void coreDraw(const GSPrimitiveBatch &batch, int vertexCount);
+    void coreLoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut);
+    void coreBeginTransfer(const GSTransferCommand &command);
+    void coreUploadImage(const uint8_t *data, uint32_t sizeBytes);
+    void coreTextureFlush();
+    void corePrivileged(uint8_t regAddr, uint64_t value);
+    void coreGifTag(uint32_t sizeBytes, uint32_t nloop, uint8_t flg, uint32_t nreg);
+    void coreRegisterWritten(uint8_t regAddr, uint64_t value);
+    static void coreDropped(const char *what, uint64_t detail);
     bool tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeBytes);
-    GSPrimitiveBatch buildDrawBatch(int vertexCount) const;
     void updatePreferredDisplaySourceForDraw(const GSPrimitiveBatch &batch);
     GSPresentationRequest buildPresentationRequestUnlocked() const;
 
@@ -185,37 +195,6 @@ private:
     mutable std::mutex m_backendLifetimeMutex;
     mutable std::mutex m_presentationMutex;
 
-    GSContext m_ctx[2];
-    GSPrimReg m_prim{};
-    GSPrimReg m_primRegister{};
-    GSPrimReg m_prmodeRegister{};
-
-    uint8_t m_curR = 0x80, m_curG = 0x80, m_curB = 0x80, m_curA = 0x80;
-    float m_curQ = 1.0f;
-    float m_curS = 0.0f, m_curT = 0.0f;
-    uint16_t m_curU = 0, m_curV = 0;
-    uint8_t m_curFog = 0;
-    uint8_t m_fogR = 0, m_fogG = 0, m_fogB = 0;
-
-    bool m_prmodecont = true;
-    bool m_pabe = false;
-    uint64_t m_scanmsk = 0;
-    uint64_t m_dimx = 0;
-    uint64_t m_dthe = 0;
-    uint64_t m_colclamp = 0;
-    GSTexaReg m_texa{0u, false, 0u};
-    GSTexClutReg m_texclut{0u, 0u, 0u};
-
-    GSBitBltBuf m_bitbltbuf{};
-    GSTrxPos m_trxpos{};
-    GSTrxReg m_trxreg{};
-    uint32_t m_trxdir = 3;
-
-
-    static constexpr int kMaxVerts = 6;
-    GSVertex m_vtxQueue[kMaxVerts];
-    int m_vtxCount = 0;
-    int m_vtxIndex = 0;
 
 public:
     // The drawing state above, as one value: the GS capture records it when a file starts (gs_capture_backend.h),
