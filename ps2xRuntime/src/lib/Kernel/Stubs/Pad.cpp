@@ -678,7 +678,9 @@ namespace ps2_stubs
         {
             // Record: each change of port 0's buttons or sticks, with the number of reads so far.
             // Replay: PS2X_PAD_REPLAY names a file of those "[padrec]" lines; the newest entry up to this read applies.
+            // "[padgf]" lines (tools/pcsx2_to_padrec.py) count the game's frame counter (ps2prof frameAddr) instead.
             static unsigned reads = 0;
+            static bool byFrame = false;
             ++reads;
             ps2prof::padReads.store(reads, std::memory_order_relaxed);
             static std::vector<std::array<unsigned, 7>> replay;
@@ -694,14 +696,22 @@ namespace ps2_stubs
                         std::array<unsigned, 7> e{};
                         if (std::sscanf(line.c_str(), "[padrec] %u %x %x %u %u %u %u", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6]) == 7)
                             replay.push_back(e);
+                        else if (std::sscanf(line.c_str(), "[padgf] %u %x %x %u %u %u %u", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6]) == 7)
+                            replay.push_back(e), byFrame = true;
                     }
                 }
             }
             if (!replay.empty())
             {
                 const std::array<unsigned, 7> *e = nullptr;
+                uint32_t key = reads;
+                if (byFrame) // guest RAM is in PS2 (little-endian) byte order on every host
+                {
+                    const uint8_t *f = rdram + ps2prof::s.frameAddr;
+                    key = f[0] | f[1] << 8 | f[2] << 16 | static_cast<uint32_t>(f[3]) << 24;
+                }
                 for (const auto &r : replay)
-                    if (r[0] <= reads)
+                    if (r[0] <= key)
                         e = &r;
                     else
                         break;
