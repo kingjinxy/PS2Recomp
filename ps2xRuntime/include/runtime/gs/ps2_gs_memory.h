@@ -589,6 +589,9 @@ namespace GSMem
         return (bits / 8) & (MEMORY_SIZE - sizeof(typename Traits::PackedT));
     }
 
+    // px pixels of a host-to-local transfer into the rectangle at (x0, y0), rrw wide, from its column c, row r. src: 4, 3 or 2 bytes per pixel, 1 for T8/T8H, a nibble (low first) for T4*.
+    void UploadRect(u8 *vram, u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 rrw, u32 c, u32 r, u32 px, const u8 *src);
+
 	void WriteCT32(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value);
 	void WriteZ32(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value);
 

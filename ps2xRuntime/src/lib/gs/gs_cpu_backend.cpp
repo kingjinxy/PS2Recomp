@@ -3903,28 +3903,7 @@ void GSCpuBackend::UploadImageNow(const uint8_t *data, uint32_t sizeBytes)
                     spanHasPage(pageSpan(dbp, dbw, dpsm, dsax, m_transfer.trxpos.dsay + row, dsax + rrw - 1u, m_transfer.trxpos.dsay + m_transfer.trxreg.rrh - 1u),
                                 livePage / GSMem::TexturePageCache::kPageSize))
                     m_texturePageCache.Snapshot(m_vram);
-                const auto write = m_writeVramFuncs[dpsm & 0x3Fu];
-                uint32_t c = column, r = row;
-                for (uint32_t i = 0; i < px; ++i)
-                {
-                    uint32_t value;
-                    if (bytesPerPixel != 0u)
-                    {
-                        value = 0u;
-                        for (uint32_t k = 0; k < bytesPerPixel; ++k)
-                            value |= static_cast<uint32_t>(data[bytesPerPixel * i + k]) << (8u * k);
-                    }
-                    else if (t8)
-                        value = data[i];
-                    else
-                        value = (data[i >> 1] >> ((i & 1u) * 4u)) & 0x0Fu;
-                    write(m_vram, dbp, dbw, dsax + c, m_transfer.trxpos.dsay + r, value);
-                    if (++c >= rrw)
-                    {
-                        c = 0u;
-                        ++r;
-                    }
-                }
+                GSMem::UploadRect(m_vram, dpsm, dbp, dbw, dsax, m_transfer.trxpos.dsay, rrw, column, row, px, data);
                 const uint32_t used = bytesPerPixel ? px * bytesPerPixel : t8 ? px : (px + 1u) / 2u;
                 advancePixel(px);
                 data += used;

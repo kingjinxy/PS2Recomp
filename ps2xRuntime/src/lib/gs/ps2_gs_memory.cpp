@@ -575,6 +575,55 @@ namespace GSMem
     {
         return 0;
     }
+    // Host-to-local transfer of px pixels into one TRXREG rectangle, starting at column c, row r of it: the same writes,
+    // in the same order, as calling the per-format Write* function for each pixel, with the addressing inlined.
+    template <PixelStorageMode psm, u32 bytes, bool t4>
+    static void uploadRect(const typename PixelStorageTraits<psm>::PageLookupTableT &table, u8 *vram, u32 bp, u32 bw,
+                           u32 x0, u32 y0, u32 rrw, u32 c, u32 r, u32 px, const u8 *src)
+    {
+        for (u32 i = 0; i < px; ++i)
+        {
+            u32 value;
+            if constexpr (bytes != 0u)
+            {
+                value = 0u;
+                for (u32 k = 0; k < bytes; ++k)
+                    value |= static_cast<u32>(src[bytes * i + k]) << (8u * k);
+            }
+            else if constexpr (t4)
+                value = (src[i >> 1] >> ((i & 1u) * 4u)) & 0x0Fu;
+            else
+                value = src[i];
+            PixelStorageTraits<psm>::Write(table, vram, bp, bw, x0 + c, y0 + r, value);
+            if (++c >= rrw)
+            {
+                c = 0u;
+                ++r;
+            }
+        }
+    }
+
+    void UploadRect(u8 *vram, u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 rrw, u32 c, u32 r, u32 px, const u8 *src)
+    {
+        switch (psm)
+        {
+        case 0x00: uploadRect<C32, 4, false>(PageTableC32, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x01: uploadRect<C24, 3, false>(PageTableC32, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x02: uploadRect<C16, 2, false>(PageTableC16, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x0A: uploadRect<C16S, 2, false>(PageTableC16S, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x13: uploadRect<P8, 0, false>(PageTableP8, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x14: uploadRect<P4, 0, true>(PageTableP4, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x1B: uploadRect<P8H, 0, false>(PageTableC32, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x24: uploadRect<P4HL, 0, true>(PageTableC32, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x2C: uploadRect<P4HH, 0, true>(PageTableC32, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x30: uploadRect<Z32, 4, false>(PageTableZ32, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x31: uploadRect<Z24, 3, false>(PageTableZ32, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x32: uploadRect<Z16, 2, false>(PageTableZ16, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        case 0x3A: uploadRect<Z16S, 2, false>(PageTableZ16S, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
+        default: return;
+        }
+    }
+
 }
 
 
