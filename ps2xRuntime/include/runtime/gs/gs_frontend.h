@@ -1,6 +1,7 @@
 #ifndef PS2_GS_FRONTEND_H
 #define PS2_GS_FRONTEND_H
 
+#include <cstring>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -215,6 +216,40 @@ private:
     GSVertex m_vtxQueue[kMaxVerts];
     int m_vtxCount = 0;
     int m_vtxIndex = 0;
+
+public:
+    // The drawing state above, as one value: the GS capture records it when a file starts (gs_capture_backend.h),
+    // so a replay of the recorded GIF packets can start from it.
+#define GS_FRONT_STATE_FIELDS(X) X(m_ctx) X(m_prim) X(m_primRegister) X(m_prmodeRegister) X(m_curR) X(m_curG) X(m_curB) \
+    X(m_curA) X(m_curQ) X(m_curS) X(m_curT) X(m_curU) X(m_curV) X(m_curFog) X(m_fogR) X(m_fogG) X(m_fogB) X(m_prmodecont) \
+    X(m_pabe) X(m_scanmsk) X(m_dimx) X(m_dthe) X(m_colclamp) X(m_texa) X(m_texclut) X(m_bitbltbuf) X(m_trxpos) X(m_trxreg) \
+    X(m_trxdir) X(m_vtxQueue) X(m_vtxCount) X(m_vtxIndex)
+    struct FrontState
+    {
+#define GS_FRONT_FIELD(f) decltype(GS::f) f;
+        GS_FRONT_STATE_FIELDS(GS_FRONT_FIELD)
+#undef GS_FRONT_FIELD
+    };
+    FrontState frontState() const
+    {
+        FrontState s;
+#define GS_FRONT_FIELD(f) std::memcpy(&s.f, &f, sizeof f);
+        GS_FRONT_STATE_FIELDS(GS_FRONT_FIELD)
+#undef GS_FRONT_FIELD
+        return s;
+    }
+    void setFrontState(const FrontState &s)
+    {
+#define GS_FRONT_FIELD(f) std::memcpy(&f, &s.f, sizeof f);
+        GS_FRONT_STATE_FIELDS(GS_FRONT_FIELD)
+#undef GS_FRONT_FIELD
+    }
+    // Called with each GIF packet as it enters, under the state lock, before it is processed (gs_capture_backend.h).
+    void (*onGifPacket)(void *user, const GS &gs, const uint8_t *data, uint32_t size) = nullptr;
+    void (*onNativeUpload)(void *user, const GS &gs, const uint64_t regs[4], const uint8_t *data, uint32_t size) = nullptr; // uploadImageNative
+    void *onGifPacketUser = nullptr;
+
+private:
 
     std::vector<uint8_t> m_displaySnapshot;
     std::mutex m_snapshotMutex;

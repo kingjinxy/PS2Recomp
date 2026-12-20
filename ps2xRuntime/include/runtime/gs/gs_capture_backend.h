@@ -2,8 +2,12 @@
 // PS2X_GSCAP=<dir> PS2X_GSCAP_FRAMES=<counter address, hex>:<value>,<value>,...
 // When the guest word at the address first equals a listed value, everything until it changes is written to
 // <dir>/frame_<value>.gscap: local memory at the start, the commands in order, local memory at the end.
+// With recordInput(gs) the GIF packets entering the front end are recorded too, with the front end's drawing state
+// at the start of the file; files then open and close only between packets, so a replay of the packets from that
+// state must give exactly the recorded commands (tools/gs_front_check.cpp).
 #pragma once
 #include "runtime/gs/gs_backend.h"
+#include "runtime/gs/gs_frontend.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,7 +18,7 @@
 
 namespace gscap
 {
-    enum Op : uint8_t { Submit, LoadClut, BeginTransfer, UploadImage, TextureFlush, Clear, WriteVram, ReadBack, ReadVram, Present, End };
+    enum Op : uint8_t { Submit, LoadClut, BeginTransfer, UploadImage, TextureFlush, Clear, WriteVram, ReadBack, ReadVram, Present, End, Gif, FrontState, NativeUpload };
     constexpr uint32_t kVramSize = 4u * 1024u * 1024u;
 }
 
@@ -28,6 +32,17 @@ public:
         m_address = static_cast<uint32_t>(std::strtoul(frames, &p, 16));
         while (*p == ':' || *p == ',')
             m_wanted.insert(static_cast<uint32_t>(std::strtoul(p + 1, &p, 10)));
+    }
+
+    // Record the front end's input as well (see the top of this file).
+    void recordInput(GS &gs)
+    {
+        m_input = true;
+        gs.onGifPacketUser = this;
+        gs.onGifPacket = [](void *user, const GS &g, const uint8_t *data, uint32_t size)
+        { static_cast<GSCaptureBackend *>(user)->input(g, gscap::Gif, nullptr, 0, data, size); };
+        gs.onNativeUpload = [](void *user, const GS &g, const uint64_t regs[4], const uint8_t *data, uint32_t size)
+        { static_cast<GSCaptureBackend *>(user)->input(g, gscap::NativeUpload, regs, 32, data, size); };
     }
 
     void Initialize(uint8_t *vram, uint32_t size) override { m_inner->Initialize(vram, size); }
@@ -79,12 +94,25 @@ public:
     GSTransferSnapshot GetTransferSnapshot() const override { return m_inner->GetTransferSnapshot(); }
 
 private:
-    void rec(gscap::Op op, const void *data, uint32_t size)
+    // A packet boundary: the only place files open and close when input is recorded.
+    void input(const GS &gs, gscap::Op op, const void *head, uint32_t headSize, const uint8_t *data, uint32_t size)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        boundary(&gs);
+        if (!m_file)
+            return;
+        std::fputc(op, m_file);
+        const uint32_t total = headSize + size;
+        std::fwrite(&total, 4, 1, m_file);
+        if (headSize)
+            std::fwrite(head, 1, headSize, m_file);
+        std::fwrite(data, 1, size, m_file);
+    }
+    void boundary(const GS *gs)
+    {
         uint32_t now;
         std::memcpy(&now, m_rdram + m_address, 4);
-        if (m_file && now != m_frame)
+        if (m_file && now != m_frame && (gs || !m_input))
         {
             record(gscap::Present, &m_display, sizeof m_display);
             record(gscap::End, nullptr, 0);
@@ -93,13 +121,24 @@ private:
             m_file = nullptr;
             std::fprintf(stderr, "[gscap] frame %u saved\n", m_frame);
         }
-        if (!m_file && m_wanted.erase(now))
+        if (!m_file && (gs || !m_input) && m_wanted.erase(now))
         {
             m_frame = now;
             m_file = std::fopen((m_dir + "/frame_" + std::to_string(now) + ".gscap").c_str(), "wb");
             if (m_file)
                 vram();
+            if (m_file && gs)
+            {
+                const GS::FrontState state = gs->frontState();
+                record(gscap::FrontState, &state, sizeof state);
+            }
         }
+    }
+    void rec(gscap::Op op, const void *data, uint32_t size)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_input)
+            boundary(nullptr);
         if (m_file)
             record(op, data, size);
     }
@@ -126,4 +165,5 @@ private:
     std::FILE *m_file = nullptr;
     GSPresentationRequest m_display{};
     std::mutex m_mutex;
+    bool m_input = false;
 };

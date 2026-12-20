@@ -2658,7 +2658,12 @@ void PS2Runtime::run()
             const char *captureDir = std::getenv("PS2X_GSCAP");
             const char *captureFrames = std::getenv("PS2X_GSCAP_FRAMES");
             if (captureDir && captureFrames)
-                m_gs.setRasterBackend(std::make_unique<GSCaptureBackend>(std::move(backend), m_memory.getRDRAM(), captureDir, captureFrames));
+            {
+                auto capture = std::make_unique<GSCaptureBackend>(std::move(backend), m_memory.getRDRAM(), captureDir, captureFrames);
+                if (std::getenv("PS2X_GSCAP_INPUT")) // also the GIF packets, for tools/gs_front_check.cpp
+                    capture->recordInput(m_gs);
+                m_gs.setRasterBackend(std::move(capture));
+            }
             else
                 m_gs.setRasterBackend(std::move(backend));
         }
