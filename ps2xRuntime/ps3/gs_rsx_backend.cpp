@@ -21,11 +21,128 @@
 #include <string>
 #include <vector>
 #include <rsx/rsx.h>
+#include <sys/spu.h>
+#include "gs_upload_tiles.h"
+#include "runtime/gs/ps2_gs_memory.h"
 
 gcmContextData *ps3RsxContext();                       // ps3_host.cpp; nullptr unless enabled
 // show draws the picture into the given buffer and then calls flip, all while no other thread issues RSX commands
 void ps3RsxSetShow(void (*show)(u32 colorOffset, u32 width, u32 height, void (*flip)()));
 void ps3RequestQuit(); // ps3_host.cpp
+
+extern "C" const unsigned char spu_upload_elf[]; // tools/vu_spu/game.sh
+
+// CT32 uploads into GS memory on the sixth SPU (on unless USRDIR/no_gs_spu exists; USRDIR/gs_spu_verify checks each) (gs_upload_tiles.h), called from GSMem::UploadRect on the GS thread,
+// which blocks on the SPU's event meanwhile and so leaves the PPU to the game and VIF threads. Byte for byte what
+// UploadRect writes (tools/gs_upload_check.cpp); uploads whose tiles could alias each other stay on the PPU.
+namespace spuUpload
+{
+    GsUploadJob job;
+    sys_spu_thread_t thread;
+    bool dead = false, verify = false;
+    uint64_t jobs = 0, ticks = 0, pxSpu = 0, refused = 0, pxRefused = 0, verified = 0, mismatches = 0; // since the last report
+    std::vector<u8> expect(GSMem::MEMORY_SIZE);
+
+    // Calls f(base) for each 8 KB stretch of GS memory an upload that fits can write: the same tiles gsUploadTiles visits.
+    template <class F>
+    void eachTile(u32 bp, u32 bw, u32 x0, u32 y0, u32 rrw, u32 c, u32 r, u32 px, F f)
+    {
+        const u32 yA = y0 + r, yB = y0 + (r * rrw + c + px - 1) / rrw;
+        for (u32 ty = yA / 32; ty <= yB / 32; ++ty)
+            for (u32 tx = x0 / 64; tx <= (x0 + rrw - 1) / 64; ++tx)
+                f(((bp / 32 + ty * bw + tx) * 2048 + bp % 32 * 64) * 4);
+    }
+
+    bool run(u8 *vram, u32 bp, u32 bw, u32 x0, u32 y0, u32 rrw, u32 c, u32 r, u32 px, const u8 *src)
+    {
+        if (dead || reinterpret_cast<uintptr_t>(vram) & 15 || !gsUploadTilesFit(bp, bw, x0, y0, rrw, c, r, px))
+            return ++refused, pxRefused += px, false;
+        if (verify)
+        {
+            // What the PPU loop writes, on a copy of GS memory, to compare with the SPU's result.
+            // Only the tiles it can touch: gsUploadTilesFit keeps every write inside them.
+            eachTile(bp, bw, x0, y0, rrw, c, r, px, [&](u32 base) { std::memcpy(&expect[base], vram + base, 8192); });
+            GSMem::UploadRectCT32Override = nullptr;
+            GSMem::UploadRect(expect.data(), 0, bp, bw, x0, y0, rrw, c, r, px, src);
+            GSMem::UploadRectCT32Override = run;
+        }
+        job.vramEa = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(vram));
+        job.srcEa = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(src));
+        job.bp = bp, job.bw = bw, job.x0 = x0, job.y0 = y0, job.rrw = rrw, job.c = c, job.r = r, job.px = px;
+        const uint32_t seq = ++job.seq;
+        __sync_synchronize();
+        if (sysSpuThreadWriteMb(thread, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&job))))
+            return dead = true, false;
+        // An upload takes the SPU well under a millisecond; waking from an event on a busy PPU took ~2.5 ms. So poll,
+        // at low SMT priority so the other hardware thread keeps most of the core, and sleep between looks after 5 ms.
+        for (const uint64_t t0 = __builtin_ppc_get_timebase(); job.done != seq;)
+        {
+            const uint64_t waited = __builtin_ppc_get_timebase() - t0;
+            if (waited > 10 * 79800000ull)
+            {
+                // Only if the SPU had stopped would the PPU's rewrite of the same pixels be safe; it is the best left.
+                std::cerr << "[gs-spu] the upload SPU did not answer; uploads back on the PPU" << std::endl;
+                return dead = true, false;
+            }
+            if (waited > 399000)
+                usleep(100);
+            else
+                asm volatile("or 1,1,1");
+        }
+        asm volatile("or 2,2,2"); // back to normal priority
+        __sync_synchronize();
+        ++jobs, ticks += job.ticks, pxSpu += px;
+        bool same = true;
+        if (verify)
+            ++verified, eachTile(bp, bw, x0, y0, rrw, c, r, px, [&](u32 base) { same = same && !std::memcmp(vram + base, &expect[base], 8192); });
+        if (!same)
+        {
+            if (++mismatches <= 5)
+                std::cerr << "[gs-spu] MISMATCH: bp " << bp << " bw " << bw << " x0 " << x0 << " y0 " << y0 << " rrw " << rrw << " c " << c << " r " << r << " px " << px << std::endl;
+            eachTile(bp, bw, x0, y0, rrw, c, r, px, [&](u32 base) { std::memcpy(vram + base, &expect[base], 8192); }); // carry on with the PPU's result
+        }
+        return true;
+    }
+
+    void report()
+    {
+        if (!jobs && !refused)
+            return;
+        std::cerr << "[gs-spu] uploads on the SPU " << jobs << " (" << pxSpu * 4 / 1024 << " KB, SPU busy " << ticks / 79800 << " ms), refused " << refused
+                  << " (" << pxRefused * 4 / 1024 << " KB)";
+        if (verify)
+            std::cerr << ", verified " << verified << ", mismatches " << mismatches;
+        std::cerr << std::endl;
+        jobs = ticks = pxSpu = refused = pxRefused = verified = 0;
+    }
+
+    void start()
+    {
+        static sysSpuImage image;
+        sysSpuThreadGroupAttribute group{4, "gsup", 0, {0}};
+        sysSpuThreadAttribute attr{"gsup", 5, SPU_THREAD_ATTR_NONE};
+        sysSpuThreadArgument arg{};
+        sys_spu_group_t id;
+        sysSpuInitialize(6, 0); // also done by the VU SPUs; a second call changes nothing
+        GSMem::InitLookupTables(); // otherwise filled when the CPU backend is made, after this
+        std::memcpy(job.tab, &GSMem::PageTableC32[0], sizeof job.tab);
+        int err = sysSpuThreadGroupCreate(&id, 1, 100, &group);
+        if (!err)
+            err = sysSpuImageImport(&image, spu_upload_elf, 0);
+        if (!err)
+            err = sysSpuThreadInitialize(&thread, id, 0, &image, &attr, &arg);
+        if (!err)
+            err = sysSpuThreadGroupStart(id);
+        if (err)
+        {
+            std::cerr << "[gs-spu] could not start the upload SPU (" << err << "); uploads on the PPU" << std::endl;
+            return;
+        }
+        GSMem::UploadRectCT32Override = run;
+        verify = access("/dev_hdd0/game/SH2PS3000/USRDIR/gs_spu_verify", F_OK) == 0;
+        std::cerr << "[gs-spu] CT32 uploads on an SPU" << (verify ? ", each checked against the PPU loop" : "") << std::endl;
+    }
+}
 
 namespace
 {
@@ -587,6 +704,7 @@ private:
         std::cerr << "[rsx] primitives " << primitives << ", textures decoded " << decoded << " (" << decodeUs / 1000
                   << " ms), unsupported draws " << unsupported << std::endl;
         lastReport = t;
+        spuUpload::report();
     }
 
     uint32_t decode(const GSDrawState &state, Axis u, Axis v)
@@ -823,6 +941,8 @@ private:
 
 std::unique_ptr<GSRasterBackend> ps3MakeRsxBackend(const GSRegisters *regs)
 {
+    if (access("/dev_hdd0/game/SH2PS3000/USRDIR/no_gs_spu", F_OK) != 0)
+        spuUpload::start();
     if (!ps3RsxContext())
         return nullptr;
     // USRDIR/gs_async: the backend runs on the second PPU thread while the game carries on.

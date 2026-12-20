@@ -605,6 +605,8 @@ namespace GSMem
 
     void UploadRect(u8 *vram, u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 rrw, u32 c, u32 r, u32 px, const u8 *src)
     {
+        if (psm == 0x00 && UploadRectCT32Override && UploadRectCT32Override(vram, bp, bw, x0, y0, rrw, c, r, px, src))
+            return;
         switch (psm)
         {
         case 0x00: uploadRect<C32, 4, false>(PageTableC32, vram, bp, bw, x0, y0, rrw, c, r, px, src); return;
