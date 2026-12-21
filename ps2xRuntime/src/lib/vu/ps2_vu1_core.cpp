@@ -1724,12 +1724,13 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         {
             eligible = true;
             tr.state = m_state;
-            std::memcpy(tr.data, vuData, memSize);
             tr.cycles = 0;
             tr.packets.clear(), tr.sizes.clear();
+            tr.mem = nullptr, tr.maxCycles = maxCycles;
             static const bool sync = std::getenv("PS2X_VU_SYNC") != nullptr;
             if (asyncOk && !verify && !sync && g_vu1Start && m_unit == Unit::VU1)
             {
+                std::memcpy(tr.data, vuData, memSize);
                 static Pending pending;
                 pending = {vuCode, vuData, codeSize, dataSize, maxCycles, &gs, memory, m_state, {}};
                 std::memcpy(pending.before, vuData, memSize);
@@ -1742,8 +1743,14 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
                         std::fesetround(previousRoundingMode);
                     return;
                 }
-                std::memcpy(tr.data, vuData, memSize), tr.state = m_state; // start may have changed them
+                tr.state = m_state; // start may have changed it
             }
+            // VU1 runs in place on its data memory, which only a run that succeeds within maxCycles writes
+            // (Vu1Translated::mem): copying 16 KB in and out cost the PPU ~100 us a run. Verify compares copies.
+            if (verify || m_unit != Unit::VU1)
+                std::memcpy(tr.data, vuData, memSize);
+            else
+                tr.mem = vuData;
             // A translation does not count cycles against the budget, so a run that would be cut off is interpreted.
             if (hook(vuCode, tr) && tr.cycles < maxCycles)
             {
@@ -1752,7 +1759,8 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
                 if (!verify)
                 {
                     m_state = tr.state;
-                    std::memcpy(vuData, tr.data, memSize);
+                    if (!tr.mem)
+                        std::memcpy(vuData, tr.data, memSize);
                     const uint8_t *packet = tr.packets.data();
                     for (uint32_t size : tr.sizes)
                         memory->submitGifPacket(GifPathId::Path1, packet, size), packet += size;

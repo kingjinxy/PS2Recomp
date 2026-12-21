@@ -50,6 +50,10 @@ struct Vu1Translated
     uint64_t cycles;
     std::vector<uint8_t> packets;  // PATH1 packets, back to back
     std::vector<uint32_t> sizes;
+    // Optional: run on this data memory in place instead of data (16-byte aligned). It is written only by a run
+    // that succeeds within maxCycles; one that fails leaves it as it was, for the interpreter to start over on.
+    uint8_t *mem = nullptr;
+    uint64_t maxCycles = ~0ull;
 };
 using Vu1TranslatedFn = bool (*)(const uint8_t *code, Vu1Translated &io);
 inline Vu1TranslatedFn g_vu1Translated = nullptr;
