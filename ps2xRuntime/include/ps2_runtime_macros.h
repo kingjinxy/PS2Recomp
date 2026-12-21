@@ -317,7 +317,7 @@ PS2_FLOAT_NOINLINE inline __m128 ps2_vslow(__m128 a, __m128 b, Ps2VecOp op)
     alignas(16) float la[4], lb[4], lr[4];
     _mm_store_ps(la, a);
     _mm_store_ps(lb, b);
-    for (int i = 0; i < 4; ++i)
+    _Pragma("GCC unroll 4") for (int i = 0; i < 4; ++i)
     {
         switch (op)
         {
@@ -337,15 +337,15 @@ PS2_FLOAT_NOINLINE inline __m128 ps2_vslow(__m128 a, __m128 b, Ps2VecOp op)
 
 // r is the host result of a op b. As in ps2_fnormal, testing r alone finds every lane that needs the double
 // path. Results with exponent 0 are flushed to +-0.
-inline __m128 ps2_vfinish(__m128 a, __m128 b, __m128 r, Ps2VecOp op)
+__attribute__((always_inline)) inline __m128 ps2_vfinish(__m128 a, __m128 b, __m128 r, Ps2VecOp op)
 {
 #ifdef PS2X_PLATFORM_PS3
     // Same test in float registers: the PPU moves floats to integer registers only through memory (load-hit-store).
     // Exponent 255 is !(|x| <= FLT_MAX); exponent 0 is |x| < 2^-126, and x * 0 is +-0 with x's sign.
-    for (int i = 0; i < 4; ++i)
+    _Pragma("GCC unroll 4") for (int i = 0; i < 4; ++i)
         if (!(__builtin_fabsf(r.f[i]) <= 0x1.fffffep127f))
             return ps2_vslow(a, b, op);
-    for (int i = 0; i < 4; ++i)
+    _Pragma("GCC unroll 4") for (int i = 0; i < 4; ++i)
         if (__builtin_fabsf(r.f[i]) < 0x1p-126f)
             r.f[i] *= 0.0f;
     return r;
@@ -359,17 +359,17 @@ inline __m128 ps2_vfinish(__m128 a, __m128 b, __m128 r, Ps2VecOp op)
 #endif
 }
 
-inline __m128 ps2_vadd(__m128 a, __m128 b)
+__attribute__((always_inline)) inline __m128 ps2_vadd(__m128 a, __m128 b)
 {
     return ps2_vfinish(a, b, _mm_add_ps(a, b), Ps2VecOp::Add);
 }
 
-inline __m128 ps2_vsub(__m128 a, __m128 b)
+__attribute__((always_inline)) inline __m128 ps2_vsub(__m128 a, __m128 b)
 {
     return ps2_vfinish(a, b, _mm_sub_ps(a, b), Ps2VecOp::Sub);
 }
 
-inline __m128 ps2_vmul(__m128 a, __m128 b)
+__attribute__((always_inline)) inline __m128 ps2_vmul(__m128 a, __m128 b)
 {
     return ps2_vfinish(a, b, _mm_mul_ps(a, b), Ps2VecOp::Mul);
 }
@@ -845,7 +845,7 @@ inline __m128i ps2_pmfhl(const Ctx *ctx, int mode)
     case 3: // LH: halfwords 0 and 2 of LO, HI, LO1, HI1
     {
         uint16_t h[8];
-        for (int i = 0; i < 4; ++i)
+        _Pragma("GCC unroll 4") for (int i = 0; i < 4; ++i)
         {
             h[i * 2] = static_cast<uint16_t>(lanes[i]);
             h[i * 2 + 1] = static_cast<uint16_t>(lanes[i] >> 32);
@@ -856,7 +856,7 @@ inline __m128i ps2_pmfhl(const Ctx *ctx, int mode)
     default: // SH: every 32-bit word of LO, HI, LO1, HI1 saturated to 16 bits
     {
         int16_t h[8];
-        for (int i = 0; i < 4; ++i)
+        _Pragma("GCC unroll 4") for (int i = 0; i < 4; ++i)
         {
             h[i * 2] = ps2_saturate_s16(static_cast<uint32_t>(lanes[i]));
             h[i * 2 + 1] = ps2_saturate_s16(static_cast<uint32_t>(lanes[i] >> 32));
