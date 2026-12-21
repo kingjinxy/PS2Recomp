@@ -2429,11 +2429,14 @@ void EeScheduler::processDueDeadlines()
             if (scheduled.event.type == EeEventType::VBlankStart)
             {
                 // A vblank that fired more than a period late (the GS or EE fell behind real
-                // time) is re-anchored to now. Chaining from the missed deadline would leave a
-                // backlog of past deadlines that fire back-to-back once the load drops, running
-                // the game faster than real time until the debt is repaid.
+                // time) is re-anchored so the next one is due on the host clock now: it then waits
+                // only for its EE cycles. Chaining from the missed deadline would leave a backlog of
+                // past deadlines that fire back-to-back once the load drops, running the game faster
+                // than real time until the debt is repaid; anchoring a whole period after now made
+                // every wait for the vblank after a late one sit out up to 16.7 ms of host time,
+                // which the game cannot see (its timers follow EE cycles) but which idled the EE.
                 const auto now = std::chrono::steady_clock::now();
-                const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
+                const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now - kVBlankPeriod : scheduled.hostDeadline;
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                               hostBase + kVBlankDuration,
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});

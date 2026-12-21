@@ -2855,10 +2855,10 @@ namespace ps2g
     // ticks> <hits>": tools/sprof.py names them.
     namespace sprof
     {
-        struct Slot { uintptr_t addr; uint64_t ticks, rt, hits; };
+        struct Slot { uintptr_t addr; uint64_t ticks, rt, hits; }; // catAcc: the same slot's runtime ticks by category
         constexpr uint32_t kSlots = 1u << 14;
         Slot slots[kSlots];
-        uint64_t last, lastRt, lastReport, total, totalRt, gaps, lost;
+        uint64_t last, lastRt, lastReport, total, totalRt, gaps, lost, lastCat[ps2prof::COUNT], catAcc[kSlots][ps2prof::COUNT];
         std::atomic<uint64_t> other;
         std::atomic<bool> claimed;
         thread_local int role; // 1: the profiled thread, 2: another
@@ -2886,6 +2886,22 @@ namespace ps2g
                               (unsigned long long)top[i].hits);
                 out += line;
             }
+            std::vector<uint32_t> byRt;
+            for (uint32_t i = 0; i < kSlots; ++i)
+                if (slots[i].addr)
+                    byRt.push_back(i);
+            std::sort(byRt.begin(), byRt.end(), [](uint32_t a, uint32_t b) { return slots[a].rt > slots[b].rt; });
+            for (size_t i = 0; i < byRt.size() && i < 12; ++i)
+            {
+                std::snprintf(line, sizeof line, "\n[sprof-rt] %#llx", (unsigned long long)slots[byRt[i]].addr);
+                out += line;
+                for (int c = 0; c < ps2prof::COUNT; ++c)
+                    if (catAcc[byRt[i]][c] >= ms)
+                    {
+                        std::snprintf(line, sizeof line, " %s %llu", ps2prof::kNames[c], (unsigned long long)(catAcc[byRt[i]][c] / ms));
+                        out += line;
+                    }
+            }
             std::cerr << out << std::endl;
         }
 
@@ -2900,14 +2916,18 @@ namespace ps2g
                 return;
             }
             const uint64_t now = ps2prof::ticks(), d = last ? now - last : 0;
-            uint64_t rtNow = 0;
+            uint64_t rtNow = 0, catNow[ps2prof::COUNT] = {};
             if (ps2prof::s.on)
                 for (int c = 0; c < ps2prof::COUNT; ++c)
                     if (c != ps2prof::EE)
-                        rtNow += ps2prof::s.thread[ps2prof::GameThread].acc[c].load(std::memory_order_relaxed);
+                        rtNow += catNow[c] = ps2prof::s.thread[ps2prof::GameThread].acc[c].load(std::memory_order_relaxed);
             const uint64_t rt = last ? std::min(d, rtNow - lastRt) : 0;
             uint64_t ee = d - rt;
+            uint64_t catD[ps2prof::COUNT];
+            for (int c = 0; c < ps2prof::COUNT; ++c)
+                catD[c] = catNow[c] - lastCat[c];
             last = now, lastRt = rtNow;
+            std::memcpy(lastCat, catNow, sizeof lastCat);
             totalRt += rt;
             if (ee > ms)
             {
@@ -2922,6 +2942,9 @@ namespace ps2g
                 if (s.addr == site || !s.addr)
                 {
                     s.addr = site, s.ticks += ee, s.rt += rt, ++s.hits;
+                    if (rt)
+                        for (int c = 0; c < ps2prof::COUNT; ++c)
+                            catAcc[h][c] += catD[c];
                     goto placed;
                 }
             }
