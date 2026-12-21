@@ -88,7 +88,7 @@ namespace spuUpload
             if (waited > 399000)
                 usleep(100);
             else
-                asm volatile("or 1,1,1");
+                asm volatile("or 1,1,1\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31"); // low priority, then db16cyc x16: the other hardware thread gets the core
         }
         asm volatile("or 2,2,2"); // back to normal priority
         __sync_synchronize();
@@ -182,7 +182,7 @@ namespace spuGather
             if (waited > 399000)
                 usleep(100);
             else
-                asm volatile("or 1,1,1");
+                asm volatile("or 1,1,1\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31\n\tor 31,31,31"); // low priority, then db16cyc x16: the other hardware thread gets the core
         }
         asm volatile("or 2,2,2");
         __sync_synchronize();
@@ -697,10 +697,13 @@ public:
             waitIdle();
             u32 *out = static_cast<u32 *>(targetPtr[t]);
             const uint32_t x1 = std::min<uint32_t>(T, transfer.trxpos.dsax + transfer.trxreg.rrw), y1 = std::min<uint32_t>(T, transfer.trxpos.dsay + transfer.trxreg.rrh);
+            // One ReadVram waits for the CPU backend's queue and flushes it, as each per-pixel call did; then read
+            // GS memory directly with the same CT32 addressing, without a lock per pixel.
+            gs.ReadVram(GS_PSM_CT32, bb.dbp, 8, transfer.trxpos.dsax, transfer.trxpos.dsay);
             for (uint32_t y = transfer.trxpos.dsay; y < y1; ++y)
                 for (uint32_t x = transfer.trxpos.dsax; x < x1; ++x)
                 {
-                    const uint32_t v = gs.ReadVram(GS_PSM_CT32, bb.dbp, 8, x, y);
+                    const uint32_t v = GSMem::ReadCT32(gs.m_vram, bb.dbp, 8, x, y);
                     out[y * T + x] = (v & 0xFF00FF00u) | (v & 0xFF) << 16 | (v >> 16 & 0xFF);
                 }
         }

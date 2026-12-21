@@ -34,6 +34,14 @@ public:
 
     void drain();
     bool empty() const { return m_queue.empty(); }
+    // drain() for a queue of this one packet: false if there is no consumer.
+    bool processNow(const uint8_t *data, uint32_t sizeBytes)
+    {
+        if (!m_processFn)
+            return false;
+        m_processFn(data, sizeBytes);
+        return true;
+    }
 
 private:
     ProcessPacketFn m_processFn;

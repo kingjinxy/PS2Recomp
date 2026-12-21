@@ -2425,6 +2425,10 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
         flushMaskedPath3Packets(false);
     }
 
+    // Drained at once with nothing else queued: the queue would hold this packet alone, so its copy and sort change
+    // nothing. Hand it straight to the arbiter's consumer (every VU1 packet comes this way).
+    if (m_gifArbiter && drainImmediately && m_gifArbiter->empty() && m_gifArbiter->processNow(data, sizeBytes))
+        return;
     if (m_gifArbiter)
         m_gifArbiter->submit(pathId, data, sizeBytes, path2DirectHl);
     else if (m_gifPacketCallback)

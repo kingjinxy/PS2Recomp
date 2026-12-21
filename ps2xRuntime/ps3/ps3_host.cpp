@@ -466,6 +466,13 @@ void InitWindow(int, int, const char *)
     sysThreadCreate(&presenter, presentThread, nullptr, 200, 0x10000, 0, const_cast<char *>("present"));
     sys_ppu_thread_t watchdog;
     sysThreadCreate(&watchdog, quitWatchdog, nullptr, 50, 0x10000, 0, const_cast<char *>("quit watchdog"));
+    // Run on the EE (game) thread. Below the other default-priority threads (GS/RSX, audio, logging): LV2 does not
+    // time-slice equal priorities, and the EE waiting on threads that could not run cost about 10% of progress in the
+    // bathroom replay (tried 991, 996 for GS only, 1011 and 1021). Lower number: higher priority.
+    sys_ppu_thread_t self;
+    s32 priority;
+    if (!sysThreadGetId(&self) && !sysThreadGetPriority(self, &priority))
+        std::cerr << "[host] EE thread priority " << priority << " -> " << priority + 20 << ", result " << sysThreadSetPriority(self, priority + 20) << std::endl;
     g_windowReady = true;
 }
 
