@@ -325,6 +325,8 @@ namespace
                 std::fflush(stderr);
                 std::exit(0);
             }
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/sample_prof", F_OK) == 0)
+                setenv("PS2X_SAMPLE_PROF", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/vu_async_check", F_OK) == 0)
                 setenv("PS2X_VU_ASYNC_CHECK", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", F_OK) == 0)

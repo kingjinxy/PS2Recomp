@@ -2847,13 +2847,109 @@ void ps2ReportMmio(double msPerTick, double seconds)
 // ps2_guest.h: the generated game code's way into the runtime. Here, next to the members, so each forwards for free.
 namespace ps2g
 {
+    // Sampling profiler (PS2X_SAMPLE_PROF; on the PS3, USRDIR/sample_prof): each checkpoint and each guest call charges
+    // the time since the previous one to its own call site in the host code (its return address). With the frame
+    // profiler on, time the game thread spent in its non-EE categories (mmio, syscall, DMA, waits...) since then is
+    // charged apart as runtime time. Game-code stretches over 1 ms are taken as preemption and counted apart.
+    // Every 30 s the top sites go to stderr as "[sprof] <host address> <share of game code> <game ticks> <runtime
+    // ticks> <hits>": tools/sprof.py names them.
+    namespace sprof
+    {
+        struct Slot { uintptr_t addr; uint64_t ticks, rt, hits; };
+        constexpr uint32_t kSlots = 1u << 14;
+        Slot slots[kSlots];
+        uint64_t last, lastRt, lastReport, total, totalRt, gaps, lost;
+        std::atomic<uint64_t> other;
+        std::atomic<bool> claimed;
+        thread_local int role; // 1: the profiled thread, 2: another
+        const bool on = std::getenv("PS2X_SAMPLE_PROF") != nullptr;
+        const uint64_t ms = [] { const uint64_t t0 = ps2prof::ticks(); const auto c0 = std::chrono::steady_clock::now();
+                                 while (std::chrono::steady_clock::now() - c0 < std::chrono::milliseconds(20)) {}
+                                 return (ps2prof::ticks() - t0) / 20; }();
+
+        void report()
+        {
+            std::vector<Slot> top;
+            for (const Slot &s : slots)
+                if (s.addr)
+                    top.push_back(s);
+            std::sort(top.begin(), top.end(), [](const Slot &a, const Slot &b) { return a.ticks + a.rt > b.ticks + b.rt; });
+            char line[128];
+            std::snprintf(line, sizeof line, "[sprof] total %llu ms in game code, %llu ms in the runtime, preempted %llu ms, unplaced %llu ms, sites %u, other-thread hits %llu",
+                          (unsigned long long)(total / ms), (unsigned long long)(totalRt / ms), (unsigned long long)(gaps / ms), (unsigned long long)(lost / ms), unsigned(top.size()),
+                          (unsigned long long)other.load());
+            std::string out = line;
+            for (size_t i = 0; i < top.size() && i < 150; ++i)
+            {
+                std::snprintf(line, sizeof line, "\n[sprof] %#llx %.2f%% %llu %llu %llu", (unsigned long long)top[i].addr,
+                              100.0 * top[i].ticks / (total ? total : 1), (unsigned long long)top[i].ticks, (unsigned long long)top[i].rt,
+                              (unsigned long long)top[i].hits);
+                out += line;
+            }
+            std::cerr << out << std::endl;
+        }
+
+        __attribute__((noinline)) void hit(uintptr_t site)
+        {
+            // One thread only (the first to get here): the counters are plain, and time between two threads' checkpoints means nothing.
+            if (!role)
+                role = claimed.exchange(true) ? 2 : 1;
+            if (role == 2)
+            {
+                other.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            const uint64_t now = ps2prof::ticks(), d = last ? now - last : 0;
+            uint64_t rtNow = 0;
+            if (ps2prof::s.on)
+                for (int c = 0; c < ps2prof::COUNT; ++c)
+                    if (c != ps2prof::EE)
+                        rtNow += ps2prof::s.thread[ps2prof::GameThread].acc[c].load(std::memory_order_relaxed);
+            const uint64_t rt = last ? std::min(d, rtNow - lastRt) : 0;
+            uint64_t ee = d - rt;
+            last = now, lastRt = rtNow;
+            totalRt += rt;
+            if (ee > ms)
+            {
+                gaps += ee;
+                ee = 0;
+            }
+            total += ee;
+            uint32_t h = static_cast<uint32_t>((site >> 2) * 2654435761u) & (kSlots - 1);
+            for (int i = 0; i < 32; ++i, h = (h + 1) & (kSlots - 1))
+            {
+                Slot &s = slots[h];
+                if (s.addr == site || !s.addr)
+                {
+                    s.addr = site, s.ticks += ee, s.rt += rt, ++s.hits;
+                    goto placed;
+                }
+            }
+            lost += ee + rt;
+        placed:
+            if (now - lastReport > 30000 * ms)
+            {
+                if (lastReport)
+                    report();
+                lastReport = now;
+            }
+        }
+    }
     bool dispatchGuestBranch(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc,
                              uint32_t fallthroughPc, Ps2GuestBranchKind kind, const char *debugName)
     {
         ++ps2prof::guestCalls;
+        if (sprof::on)
+            sprof::hit(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
         return runtime->dispatchGuestBranch(rdram, ctx, targetPc, sourcePc, fallthroughPc, kind, debugName);
     }
-    bool eeCheckpointDue(PS2Runtime *runtime, uint32_t cycles) noexcept { ++ps2prof::checkpoints; return runtime->eeCheckpointDue(cycles); }
+    bool eeCheckpointDue(PS2Runtime *runtime, uint32_t cycles) noexcept
+    {
+        ++ps2prof::checkpoints;
+        if (sprof::on)
+            sprof::hit(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+        return runtime->eeCheckpointDue(cycles);
+    }
     void SignalException(PS2Runtime *runtime, R5900Context *ctx, PS2Exception exception) { runtime->SignalException(ctx, exception); }
     void executeVU0Microprogram(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t address) { runtime->executeVU0Microprogram(rdram, ctx, address); }
     void vu0StartMicroProgram(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t address) { runtime->vu0StartMicroProgram(rdram, ctx, address); }
