@@ -9,7 +9,9 @@
 #include <unordered_map>
 #include <atomic>
 #include <iostream>
+#include <memory>
 #include <mutex>
+#include <utility>
 
 #include "gs/ps2_gif_arbiter.h"
 #include "ps2_ipu.h"
@@ -18,6 +20,24 @@
 class GS;
 
 #include "runtime/ps2_memory_map.h"
+
+// A byte buffer whose resize leaves the new bytes uninitialised: DMA chain copies overwrite every byte, and zero-filling
+// first cost the PPU a second pass over fresh memory.
+template <class T>
+struct NoInitAlloc : std::allocator<T>
+{
+    template <class U> struct rebind { using other = NoInitAlloc<U>; };
+    NoInitAlloc() = default;
+    template <class U> NoInitAlloc(const NoInitAlloc<U> &) noexcept {}
+    template <class U> void construct(U *p) noexcept { ::new (static_cast<void *>(p)) U; }
+    template <class U, class... A> void construct(U *p, A &&...a) { ::new (static_cast<void *>(p)) U(std::forward<A>(a)...); }
+};
+using DmaBytes = std::vector<uint8_t, NoInitAlloc<uint8_t>>;
+
+// One stretch of a DMA chain's data, in order: host address and length. A platform may set DmaGatherOverride to copy
+// the stretches into dst (total bytes) itself, e.g. on a PS3 SPU; it returns false to leave the copy to the caller.
+struct DmaSeg { uint64_t ea; uint32_t len, pad; };
+inline bool (*DmaGatherOverride)(uint8_t *dst, const DmaSeg *segs, uint32_t count, uint32_t total) = nullptr;
 
 inline std::atomic<uint8_t *> &ps2ScratchpadHostPtrStorage()
 {
@@ -383,7 +403,7 @@ public:
         bool fromScratchpad = false;
         uint32_t srcAddr = 0;
         uint32_t qwc = 0;
-        std::vector<uint8_t> chainData;
+        DmaBytes chainData;
     };
     std::vector<PendingTransfer> m_pendingGifTransfers;
     std::vector<PendingTransfer> m_pendingVif0Transfers;

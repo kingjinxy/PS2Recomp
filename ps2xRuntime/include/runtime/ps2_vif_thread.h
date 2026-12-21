@@ -25,7 +25,7 @@ namespace ps2vif
     struct Chunk
     {
         bool vif1; // else PATH3
-        std::vector<uint8_t> data;
+        DmaBytes data;
     };
 
     class Worker

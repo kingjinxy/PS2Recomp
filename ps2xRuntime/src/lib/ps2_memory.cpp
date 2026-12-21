@@ -1,6 +1,6 @@
 #include "runtime/ps2_prof.h"
 #include <atomic>
-struct DmaKickStat { std::atomic<uint64_t> kicks{0}, tags{0}, bytes{0}, walkTicks{0}; size_t lastBytes = 0; };
+struct DmaKickStat { std::atomic<uint64_t> kicks{0}, tags{0}, bytes{0}, walkTicks{0}; };
 extern DmaKickStat g_dmaKick[3];
 #include "runtime/ps2_memory.h"
 #include "ps2_endian.h"
@@ -1391,8 +1391,15 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                     uint32_t asp = (chcr >> 4) & 0x3u;
                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
                     const int kMaxChainTags = 4096;
-                    std::vector<uint8_t> chainBuf;
-                    chainBuf.reserve(ks.lastBytes); // room for the size of this channel's last chain: no regrowth copies
+                    // The walk lists the stretches to copy; they are copied in one go after it, on an SPU where there is one.
+                    std::vector<DmaSeg> segs;
+                    segs.reserve(256);
+                    uint32_t total = 0;
+                    auto addSeg = [&](const uint8_t *p, uint32_t n)
+                    {
+                        segs.push_back({static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)), n, 0u});
+                        total += n;
+                    };
 
                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                     {
@@ -1423,7 +1430,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                                 chunk = maxSz2 - src;
                             if (chunk == 0)
                                 break;
-                            chainBuf.insert(chainBuf.end(), base2 + src, base2 + src + chunk);
+                            addSeg(base2 + src, chunk);
                             bytes -= chunk;
                             src += chunk;
                         }
@@ -1442,7 +1449,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 
                         // CHCR.TTE sends the DMAtag's upper 64 bits to the channel before
                         // the tag payload. VIF chains use those bytes for two VIFcodes.
-                        chainBuf.insert(chainBuf.end(), localBase + tagPhys + 8u, localBase + tagPhys + 16u);
+                        addSeg(localBase + tagPhys + 8u, 8u);
                     };
 
                     const bool isVifChannel =
@@ -1582,9 +1589,19 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                             break;
                     }
 
+                    DmaBytes chainBuf;
+                    if (total)
+                    {
+                        chainBuf.resize(total);
+                        if (!DmaGatherOverride || !DmaGatherOverride(chainBuf.data(), segs.data(), static_cast<uint32_t>(segs.size()), total))
+                        {
+                            uint8_t *out = chainBuf.data();
+                            for (const DmaSeg &g : segs)
+                                std::memcpy(out, reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(g.ea)), g.len), out += g.len;
+                        }
+                    }
                     ks.tags.fetch_add(tagsProcessed, std::memory_order_relaxed);
                     ks.bytes.fetch_add(chainBuf.size(), std::memory_order_relaxed);
-                    ks.lastBytes = chainBuf.size();
                     ks.walkTicks.fetch_add(ps2prof::ticks() - kickT0, std::memory_order_relaxed);
                     if (stalled)
                         m_stalledDrainChannel = channelBase;

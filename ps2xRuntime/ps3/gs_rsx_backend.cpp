@@ -23,6 +23,7 @@
 #include <rsx/rsx.h>
 #include <sys/spu.h>
 #include "gs_upload_tiles.h"
+#include "dma_gather_job.h"
 #include "runtime/gs/ps2_gs_memory.h"
 
 gcmContextData *ps3RsxContext();                       // ps3_host.cpp; nullptr unless enabled
@@ -39,7 +40,7 @@ namespace spuUpload
 {
     GsUploadJob job;
     sys_spu_thread_t thread;
-    bool dead = false, verify = false;
+    bool dead = false, verify = false, started = false;
     uint64_t jobs = 0, ticks = 0, pxSpu = 0, refused = 0, pxRefused = 0, verified = 0, mismatches = 0; // since the last report
     std::vector<u8> expect(GSMem::MEMORY_SIZE);
 
@@ -138,9 +139,93 @@ namespace spuUpload
             std::cerr << "[gs-spu] could not start the upload SPU (" << err << "); uploads on the PPU" << std::endl;
             return;
         }
+        started = true;
         GSMem::UploadRectCT32Override = run;
         verify = access("/dev_hdd0/game/SH2PS3000/USRDIR/gs_spu_verify", F_OK) == 0;
         std::cerr << "[gs-spu] CT32 uploads on an SPU" << (verify ? ", each checked against the PPU loop" : "") << std::endl;
+    }
+}
+
+// DMA chain copies on an SPU (DmaGatherOverride, runtime/ps2_memory.h): the PPU copied ~300 MB/s, waiting on memory.
+// Run by the upload SPU's program (all six SPUs are taken): its mailbox word is the job's address with bit 0 set.
+// Started after the upload SPU, on unless USRDIR/no_dma_spu exists;
+// USRDIR/dma_spu_verify compares each copy with the PPU's. Copies from any other thread than the first stay on the PPU.
+namespace spuGather
+{
+    DmaGatherJob job;
+    bool dead = false, verify = false;
+    volatile int busy = 0;
+    uint64_t jobs = 0, bytes = 0, refused = 0, verified = 0, mismatches = 0; // since the last report
+
+    bool run(uint8_t *dst, const DmaSeg *segs, uint32_t count, uint32_t total)
+    {
+        if (dead || (reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(segs)) & 15)
+            return ++refused, false;
+        if (__sync_lock_test_and_set(&busy, 1))
+            return ++refused, false;
+        job.segsEa = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(segs));
+        job.count = count, job.total = total;
+        job.dstEa = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dst));
+        const uint32_t seq = ++job.seq;
+        __sync_synchronize();
+        if (sysSpuThreadWriteMb(spuUpload::thread, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&job)) | 1u))
+            return dead = true, __sync_lock_release(&busy), false;
+        // Same wait as the uploads: poll at low SMT priority, sleep between looks after 5 ms, give up after 10 s.
+        for (const uint64_t t0 = __builtin_ppc_get_timebase(); job.done != seq;)
+        {
+            const uint64_t waited = __builtin_ppc_get_timebase() - t0;
+            if (waited > 10 * 79800000ull)
+            {
+                std::cerr << "[dma-spu] the gather SPU did not answer; copies back on the PPU" << std::endl;
+                return dead = true, __sync_lock_release(&busy), false;
+            }
+            if (waited > 399000)
+                usleep(100);
+            else
+                asm volatile("or 1,1,1");
+        }
+        asm volatile("or 2,2,2");
+        __sync_synchronize();
+        __sync_lock_release(&busy);
+        ++jobs, bytes += total;
+        if (verify)
+        {
+            ++verified;
+            const uint8_t *out = dst;
+            bool same = true;
+            for (uint32_t i = 0; i < count; out += segs[i].len, ++i)
+                same = same && !std::memcmp(out, reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(segs[i].ea)), segs[i].len);
+            if (!same && ++mismatches <= 5)
+                std::cerr << "[dma-spu] MISMATCH: " << count << " stretches, " << total << " bytes" << std::endl;
+            if (!same)
+                return false; // the caller copies on the PPU
+        }
+        return true;
+    }
+
+    void report()
+    {
+        if (!jobs && !refused)
+            return;
+        std::cerr << "[dma-spu] chain copies on the SPU " << jobs << " (" << bytes / 1024 << " KB), refused " << refused;
+        if (verify)
+            std::cerr << ", verified " << verified << ", mismatches " << mismatches;
+        std::cerr << std::endl;
+        jobs = bytes = refused = verified = 0;
+    }
+
+    void start()
+    {
+        if (access("/dev_hdd0/game/SH2PS3000/USRDIR/no_dma_spu", F_OK) == 0)
+            return;
+        if (!spuUpload::started)
+        {
+            std::cerr << "[dma-spu] no upload SPU; chain copies on the PPU" << std::endl;
+            return;
+        }
+        verify = access("/dev_hdd0/game/SH2PS3000/USRDIR/dma_spu_verify", F_OK) == 0;
+        DmaGatherOverride = run;
+        std::cerr << "[dma-spu] DMA chain copies on an SPU" << (verify ? ", each checked against the PPU" : "") << std::endl;
     }
 }
 
@@ -705,6 +790,7 @@ private:
                   << " ms), unsupported draws " << unsupported << std::endl;
         lastReport = t;
         spuUpload::report();
+        spuGather::report();
     }
 
     uint32_t decode(const GSDrawState &state, Axis u, Axis v)
@@ -943,6 +1029,7 @@ std::unique_ptr<GSRasterBackend> ps3MakeRsxBackend(const GSRegisters *regs)
 {
     if (access("/dev_hdd0/game/SH2PS3000/USRDIR/no_gs_spu", F_OK) != 0)
         spuUpload::start();
+        spuGather::start();
     if (!ps3RsxContext())
         return nullptr;
     // USRDIR/gs_async: the backend runs on the second PPU thread while the game carries on.

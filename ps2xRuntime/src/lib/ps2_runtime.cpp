@@ -48,7 +48,7 @@ void ps3RequestQuit(); // ps3_host.cpp
 #include <sstream>
 
 void ps2ReportMmio(double, double);
-struct DmaKickStat { std::atomic<uint64_t> kicks{0}, tags{0}, bytes{0}, walkTicks{0}; size_t lastBytes = 0; };
+struct DmaKickStat { std::atomic<uint64_t> kicks{0}, tags{0}, bytes{0}, walkTicks{0}; };
 extern DmaKickStat g_dmaKick[3];
 namespace ps2_stubs
 {
