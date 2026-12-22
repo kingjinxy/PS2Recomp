@@ -1,5 +1,6 @@
-// Debug output over the network: if USRDIR/debug_host.txt holds the PC's IPv4 address, both log files are streamed
-// to it over UDP (port 18194, read with tools/ps3_log.py) and the runtime prints a heartbeat.
+// Debug output over the network: if USRDIR/debug_host.txt exists, the game listens on TCP port 18194 and streams both
+// log files to whoever connects (the PC connects to the PS3: connections the other way may not get through, e.g. to a
+// PC in a virtual machine), and the runtime prints a heartbeat.
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -19,11 +20,18 @@ extern "C"
 }
 namespace
 {
-    int g_logSocket = -1;
-    sockaddr_in g_logAddr{};
-
     void *logStreamThread(void *)
     {
+        const int l = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET, a.sin_port = htons(18194), a.sin_addr.s_addr = htonl(INADDR_ANY);
+        if (l < 0 || bind(l, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0 || listen(l, 1) != 0)
+            return nullptr;
+        const int c = accept(l, nullptr, nullptr);
+        if (c < 0)
+            return nullptr;
+        const char hello[] = "[ps3] log stream connected\n";
+        send(c, hello, sizeof hello - 1, 0);
         const char *paths[] = {"/dev_hdd0/game/SH2PS3000/USRDIR/sh2.log", "/dev_hdd0/game/SH2PS3000/USRDIR/sh2.err.log"};
         long sent[2] = {0, 0};
         for (;;)
@@ -36,37 +44,27 @@ namespace
                     size_t n;
                     while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
                     {
-                        sendto(g_logSocket, buf, n, 0, reinterpret_cast<sockaddr *>(&g_logAddr), sizeof g_logAddr);
+                        if (send(c, buf, n, 0) <= 0)
+                        {
+                            std::fclose(f);
+                            close(c);
+                            return nullptr;
+                        }
                         sent[i] += static_cast<long>(n);
-                        usleep(2000);
                     }
                     std::fclose(f);
                 }
-            usleep(250000);
+            usleep(100000);
         }
     }
 
     void startLogStream()
     {
-        std::FILE *f = std::fopen("/dev_hdd0/game/SH2PS3000/USRDIR/debug_host.txt", "r");
-        if (!f)
-            return;
-        char ip[64] = {};
-        const bool got = std::fscanf(f, "%63s", ip) == 1;
-        std::fclose(f);
-        if (!got)
+        if (access("/dev_hdd0/game/SH2PS3000/USRDIR/debug_host.txt", F_OK) != 0)
             return;
         sysModuleLoad(SYSMODULE_NET);
         netInitialize();
-        g_logSocket = socket(AF_INET, SOCK_DGRAM, 0);
-        if (g_logSocket < 0)
-            return;
-        g_logAddr.sin_family = AF_INET;
-        g_logAddr.sin_port = htons(18194);
-        g_logAddr.sin_addr.s_addr = inet_addr(ip);
         setenv("PS2X_HEARTBEAT", "1", 1);
-        const char hello[] = "[ps3] log stream connected\n";
-        sendto(g_logSocket, hello, sizeof hello - 1, 0, reinterpret_cast<sockaddr *>(&g_logAddr), sizeof g_logAddr);
         pthread_t t;
         pthread_create(&t, nullptr, logStreamThread, nullptr);
     }
