@@ -31,6 +31,9 @@ public:
         m_thread.join(); // the worker finishes what is queued first
     }
 
+    // Called on the GS thread before the registers it is given become the shown ones. Set before start().
+    std::function<void(const uint64_t (&display)[3])> beforeShow;
+
     // The display registers in step with the queue: a page flip appears here only after the drawing before it.
     const GSRegisters *displayRegisters() const { return &m_shown; }
 
@@ -229,6 +232,8 @@ private:
             std::atomic_thread_fence(std::memory_order_seq_cst);
             if (tail == m_head.load(std::memory_order_acquire))
             {
+                if (beforeShow)
+                    beforeShow(live);
                 show(live[0], live[1], live[2]);
                 if (m_stop)
                     return;
@@ -258,7 +263,10 @@ private:
                 m_inner->Flush();
                 m_inner->Sync(GSSyncReason::Finish);
                 break;
-            case Kind::Display: show(c.display[0], c.display[1], c.display[2]); break;
+            case Kind::Display:
+                if (beforeShow)
+                    beforeShow(c.display);
+                show(c.display[0], c.display[1], c.display[2]); break;
             }
             if (kindStart)
             {

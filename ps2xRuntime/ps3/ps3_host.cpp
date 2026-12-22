@@ -18,6 +18,9 @@ extern "C"
 {
 #include <pthread.h>
 }
+#include <sys/spu.h>
+void ps3StopDrawing(); // gs_rsx_backend.cpp
+
 namespace
 {
     void *logStreamThread(void *)
@@ -143,6 +146,8 @@ namespace
     }
 
     void stopAudioPort();
+    sys_spu_group_t g_spuGroups[8];
+    std::atomic<u32> g_spuGroupCount{0};
 
     // Called on the present thread, the only one that drives the RSX. Exiting the game with the audio port running
     // and flips in flight hung the console.
@@ -150,7 +155,17 @@ namespace
     {
         beacon("[ps3] quitting\n");
         stopAudioPort();
+        // The other threads run until the process ends: without this the GS thread went on filling the RSX queue, and
+        // the SPUs went on with their DMA, while it did (consoles hung at the exit, 2026-12-22).
+        ps3StopDrawing();
         rsxFinish(g_ctx, 1);
+        for (u32 k = 0; k < g_spuGroupCount.load(); ++k)
+        {
+            u32 cause, status;
+            sysSpuThreadGroupTerminate(g_spuGroups[k], 0);
+            sysSpuThreadGroupJoin(g_spuGroups[k], &cause, &status);
+        }
+        beacon("[ps3] drawing and SPUs stopped\n");
         usleep(500000);
         lv2syscall1(22, 0); // sys_process_exit
         for (;;) {}
@@ -488,6 +503,12 @@ void BeginDrawing()
 void ClearBackground(Color) { std::memset(g_stage, 0, g_pitch * g_h); }
 
 void ps3RequestQuit() { g_quit = true; }
+void ps3StopAtExit(uint32_t spuGroup) // SPU thread groups to stop before the process ends
+{
+    const u32 k = g_spuGroupCount.fetch_add(1);
+    if (k < 8)
+        g_spuGroups[k] = spuGroup;
+}
 
 // for the heartbeat: heap in use and free lv2 user memory, in KB
 extern "C" void ps3MemStats(unsigned *heapKB, unsigned *freeKB)

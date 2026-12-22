@@ -539,6 +539,16 @@ namespace ps2_stubs
             return;
         }
 
+        // A replay boots at the same moment every time: the game seeds its random numbers from this clock. The time is
+        // the one PCSX2 gives its input recordings (read 8 s after 2001-10-01 15:00:00).
+        if (std::getenv("PS2X_PAD_REPLAY"))
+        {
+            static constexpr uint8_t kReplayClock[8] = {0x00, 0x08, 0x00, 0x15, 0x00, 0x01, 0x10, 0x01};
+            std::memcpy(clockData, kReplayClock, sizeof kReplayClock);
+            setReturnS32(ctx, 1);
+            return;
+        }
+
         std::time_t now = std::time(nullptr);
         std::tm localTm{};
 #ifdef _WIN32

@@ -603,8 +603,48 @@ namespace GSMem
         }
     }
 
+    // A PSMT4 upload that fills whole pages, written byte by byte in GS memory order: per pixel, each write reads back
+    // the byte the previous one stored, which stalls the PPU (~84 ns a pixel). False if it does not fill whole pages.
+    static bool uploadPagesP4(u8 *vram, u32 bp, u32 bw, u32 x0, u32 y0, u32 rrw, u32 c, u32 r, u32 px, const u8 *src)
+    {
+        constexpr u32 kSide = 128, kPage = 8192;
+        if (bp % 32 || bw % 2 || x0 % kSide || y0 % kSide || rrw % kSide || c || r || px % (rrw * kSide) || x0 + rrw > bw * 64)
+            return false;
+        struct Source { u8 y, xByte, high; };
+        static Source from[kPage * 2]; // for each nibble of a page, the pixel that lands there
+        static const bool built = [] {
+            // Where WriteP4 puts pixel n, found by writing n itself, four bits at a time.
+            static u8 parts[4][kPage];
+            for (u32 n = 0; n < kSide * kSide; ++n)
+                for (u32 k = 0; k < 4; ++k)
+                    WriteP4(parts[k], 0, 2, n % kSide, n / kSide, (n >> (4 * k)) & 15u);
+            for (u32 at = 0; at < kPage * 2; ++at)
+            {
+                u32 n = 0;
+                for (u32 k = 0; k < 4; ++k)
+                    n |= static_cast<u32>((parts[k][at / 2] >> (at % 2 * 4)) & 15) << (4 * k);
+                from[at] = {static_cast<u8>(n / kSide), static_cast<u8>(n % kSide / 2), static_cast<u8>(n % 2 * 4)};
+            }
+            return true;
+        }();
+        (void)built;
+        for (u32 ty = 0; ty < px / rrw / kSide; ++ty)
+            for (u32 tx = 0; tx < rrw / kSide; ++tx)
+            {
+                u8 *const page = vram + (bp / 32 + (y0 / kSide + ty) * (bw / 2) + x0 / kSide + tx) % (MEMORY_SIZE / kPage) * kPage;
+                const u8 *const tile = src + (ty * kSide * rrw + tx * kSide) / 2;
+                const Source *s = from;
+                for (u32 at = 0; at < kPage; ++at, s += 2)
+                    page[at] = static_cast<u8>(((tile[s[0].y * (rrw / 2) + s[0].xByte] >> s[0].high) & 15) |
+                                               ((tile[s[1].y * (rrw / 2) + s[1].xByte] >> s[1].high) & 15) << 4);
+            }
+        return true;
+    }
+
     void UploadRect(u8 *vram, u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 rrw, u32 c, u32 r, u32 px, const u8 *src)
     {
+        if (psm == 0x14 && uploadPagesP4(vram, bp, bw, x0, y0, rrw, c, r, px, src))
+            return;
         if (psm == 0x00 && UploadRectCT32Override && UploadRectCT32Override(vram, bp, bw, x0, y0, rrw, c, r, px, src))
             return;
         switch (psm)

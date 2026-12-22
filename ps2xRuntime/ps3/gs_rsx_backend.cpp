@@ -36,6 +36,7 @@ extern "C" const unsigned char spu_upload_elf[]; // tools/vu_spu/game.sh
 // CT32 uploads into GS memory on the sixth SPU (on unless USRDIR/no_gs_spu exists; USRDIR/gs_spu_verify checks each) (gs_upload_tiles.h), called from GSMem::UploadRect on the GS thread,
 // which blocks on the SPU's event meanwhile and so leaves the PPU to the game and VIF threads. Byte for byte what
 // UploadRect writes (tools/gs_upload_check.cpp); uploads whose tiles could alias each other stay on the PPU.
+void ps3StopAtExit(uint32_t spuGroup); // ps3_host.cpp
 namespace spuUpload
 {
     GsUploadJob job;
@@ -134,6 +135,8 @@ namespace spuUpload
             err = sysSpuThreadInitialize(&thread, id, 0, &image, &attr, &arg);
         if (!err)
             err = sysSpuThreadGroupStart(id);
+        if (!err)
+            ps3StopAtExit(id);
         if (err)
         {
             std::cerr << "[gs-spu] could not start the upload SPU (" << err << "); uploads on the PPU" << std::endl;
@@ -706,19 +709,14 @@ public:
         if (t >= 0 && transfer.direction == 0 && gs.GetTransferSnapshot().direction != 0)
         {
             std::lock_guard<std::mutex> lock(g_lock);
-            flushBatch();
-            waitIdle();
-            u32 *out = static_cast<u32 *>(targetPtr[t]);
-            const uint32_t x1 = std::min<uint32_t>(T, transfer.trxpos.dsax + transfer.trxreg.rrw), y1 = std::min<uint32_t>(T, transfer.trxpos.dsay + transfer.trxreg.rrh);
-            // One ReadVram waits for the CPU backend's queue and flushes it, as each per-pixel call did; then read
-            // GS memory directly with the same CT32 addressing, without a lock per pixel.
-            gs.ReadVram(GS_PSM_CT32, bb.dbp, 8, transfer.trxpos.dsax, transfer.trxpos.dsay);
-            for (uint32_t y = transfer.trxpos.dsay; y < y1; ++y)
-                for (uint32_t x = transfer.trxpos.dsax; x < x1; ++x)
-                {
-                    const uint32_t v = GSMem::ReadCT32(gs.m_vram, bb.dbp, 8, x, y);
-                    out[y * T + x] = (v & 0xFF00FF00u) | (v & 0xFF) << 16 | (v >> 16 & 0xFF);
-                }
+            const Rect area{transfer.trxpos.dsax, transfer.trxpos.dsay, std::min<uint32_t>(T, transfer.trxpos.dsax + transfer.trxreg.rrw),
+                            std::min<uint32_t>(T, transfer.trxpos.dsay + transfer.trxreg.rrh)};
+            // The game also keeps textures in whichever framebuffer is free and draws over them before it is shown:
+            // copy only once something uses the surface (settle(), called by lower() and beforeShow()).
+            if (!deferSurfaces || t == shownTarget || late[t].size() >= 8)
+                late[t].push_back(area), settle(t);
+            else if (std::find(late[t].begin(), late[t].end(), area) == late[t].end())
+                late[t].push_back(area);
         }
     }
     void Flush() override { gs.Flush(); }
@@ -731,6 +729,7 @@ public:
         if (t >= 0)
         {
             std::lock_guard<std::mutex> lock(g_lock);
+            late[t].clear(); // all of it is cleared
             flushBatch();
             wrapEarly();
             bind(t);
@@ -751,8 +750,65 @@ public:
     void SnapshotVram(std::vector<uint8_t> &out) const override { gs.SnapshotVram(out); }
     GSTransferSnapshot GetTransferSnapshot() const override { return gs.GetTransferSnapshot(); }
 
+    // GS thread, before the display registers change (gs_async_backend.h). Without it every upload is copied at once.
+    void beforeShow(const uint64_t (&display)[3])
+    {
+        const uint32_t page = (display[0] & 2 ? display[2] : display[1]) & 0x1FF;
+        shownTarget = page == 128 ? 1 : page == 256 ? 2 : 0; // as show() picks it
+        if (!late[shownTarget].empty())
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            settle(shownTarget);
+        }
+    }
+    bool deferSurfaces = false;
+
 private:
     GSCpuBackend gs;
+    // Uploads into a framebuffer page that its RSX surface does not have yet. GS memory holds them.
+    struct Rect { uint32_t x0, y0, x1, y1; bool operator==(const Rect &) const = default; };
+    std::vector<Rect> late[3];
+    int shownTarget = 0;
+    void settle(int t) // with g_lock held
+    {
+        if (late[t].empty())
+            return;
+        flushBatch();
+        waitIdle();
+        u32 *out = static_cast<u32 *>(targetPtr[t]);
+        const uint32_t bp = static_cast<uint32_t>(t) * 128 * 32;
+        // One ReadVram waits for the CPU backend's queue and flushes it; then read GS memory directly with the same
+        // CT32 addressing, without a lock per pixel.
+        gs.ReadVram(GS_PSM_CT32, bp, 8, 0, 0);
+        for (const Rect &a : late[t])
+            for (uint32_t y = a.y0; y < a.y1; ++y)
+                for (uint32_t x = a.x0; x < a.x1; ++x)
+                {
+                    const uint32_t v = GSMem::ReadCT32(gs.m_vram, bp, 8, x, y);
+                    out[y * T + x] = (v & 0xFF00FF00u) | (v & 0xFF) << 16 | (v >> 16 & 0xFF);
+                }
+        late[t].clear();
+    }
+    // A draw into target t (reading target src, if not negative): what it leaves visible of late uploads is copied first.
+    void settleFor(int t, int src, const GSPrimitiveBatch &b, const State &d)
+    {
+        if (src >= 0)
+            settle(src);
+        if (late[t].empty())
+            return;
+        const GSContext &ctx = b.state.context;
+        if (b.state.prim.type == GS_PRIM_SPRITE && !b.state.prim.abe && d.atest == 1 && d.ztest == 1 && !d.date && ctx.frame.fbmsk == 0)
+        {
+            const float ox = ctx.xyoffset.ofx / 16.0f, oy = ctx.xyoffset.ofy / 16.0f;
+            const float l = std::min(b.vertices[0].x, b.vertices[1].x) - ox, r = std::max(b.vertices[0].x, b.vertices[1].x) - ox;
+            const float u = std::min(b.vertices[0].y, b.vertices[1].y) - oy, w = std::max(b.vertices[0].y, b.vertices[1].y) - oy;
+            // Pixel i is drawn when left <= i < right.
+            std::erase_if(late[t], [&](const Rect &a) {
+                return l <= a.x0 && u <= a.y0 && r > a.x1 - 1.0f && w > a.y1 - 1.0f && d.x0 <= a.x0 && d.y0 <= a.y0 && d.x1 + 1 >= a.x1 && d.y1 + 1 >= a.y1;
+            });
+        }
+        settle(t);
+    }
     GSTransferCommand transfer{};
     // Textures are cached by the bytes they are decoded from. A page is hashed again only after something wrote to it.
     uint64_t pageHash[kPages] = {};
@@ -974,6 +1030,8 @@ private:
             }
             d.wrapS = u.wrap, d.wrapT = v.wrap;
         }
+        if (!late[0].empty() || !late[1].empty() || !late[2].empty())
+            settleFor(target, d.texture != kNone && (d.texture & kTarget) ? int(d.texture & ~kTarget) : -1, b, d);
 
         if (!batchOpen || self || std::memcmp(&d, &batch, sizeof d) || vertUsed + 6 > kVertexCap)
         {
@@ -1041,6 +1099,13 @@ private:
     }
 };
 
+// At the exit: nothing is drawn after this. The lock is never given back; if a draw holds it for a second, go on without.
+void ps3StopDrawing()
+{
+    for (int k = 0; k < 1000 && !g_lock.try_lock(); ++k)
+        usleep(1000);
+}
+
 std::unique_ptr<GSRasterBackend> ps3MakeRsxBackend(const GSRegisters *regs)
 {
     if (access("/dev_hdd0/game/SH2PS3000/USRDIR/no_gs_spu", F_OK) != 0)
@@ -1052,7 +1117,10 @@ std::unique_ptr<GSRasterBackend> ps3MakeRsxBackend(const GSRegisters *regs)
     if (access("/dev_hdd0/game/SH2PS3000/USRDIR/gs_async", F_OK) != 0)
         return std::make_unique<GSRsxBackend>(regs);
     auto async = std::make_unique<GSAsyncBackend>(regs, ps3RequestQuit);
-    async->start(std::make_unique<GSRsxBackend>(async->displayRegisters()));
+    auto rsx = std::make_unique<GSRsxBackend>(async->displayRegisters());
+    rsx->deferSurfaces = true;
+    async->beforeShow = [p = rsx.get()](const uint64_t (&display)[3]) { p->beforeShow(display); };
+    async->start(std::move(rsx));
     std::cerr << "[rsx] on its own thread" << std::endl;
     return async;
 }

@@ -1,3 +1,4 @@
+#include "runtime/ps2_replay_position.h"
 #include "Common.h"
 #include "ps2_endian.h"
 #include "Pad.h"
@@ -678,12 +679,25 @@ namespace ps2_stubs
         {
             // Record: each change of port 0's buttons or sticks, with the number of reads so far.
             // Replay: PS2X_PAD_REPLAY names a file of those "[padrec]" lines; the newest entry up to this read applies.
-            // "[padgf]" lines (tools/pcsx2_to_padrec.py) count the game's frame counter (ps2prof frameAddr) instead.
+            // "[padgf]" lines (tools/pcsx2_to_padrec.py) count the game's frame counter (ps2prof frameAddr) instead, and
+            // "[padpos] played states frames ... timer" lines hold a Ps2ReplayPosition, which loading times do not shift.
+            // The timer (its bits) is compared when a line takes effect. "[sync]" lines let two runs be compared.
             static unsigned reads = 0;
             static bool byFrame = false;
             ++reads;
             ps2prof::padReads.store(reads, std::memory_order_relaxed);
             static std::vector<std::array<unsigned, 7>> replay;
+            struct PosEntry { Ps2ReplayPosition::Key key; unsigned b[6], timer; };
+            static std::vector<PosEntry> posReplay;
+            static Ps2ReplayPosition pos;
+            const bool played = pos.update(rdram);
+            if (played && pos.key.played % 100u == 0u)
+            {
+                char line[112];
+                std::snprintf(line, sizeof line, "[sync] played %u frame %u timer %.4f seed %08x", pos.key.played, pos.frame, pos.seconds(),
+                              Ps2ReplayPosition::word(rdram, Ps2ReplayPosition::kSeed));
+                std::cerr << line << std::endl;
+            }
             static bool loaded = false;
             if (!loaded)
             {
@@ -698,6 +712,9 @@ namespace ps2_stubs
                             replay.push_back(e);
                         else if (std::sscanf(line.c_str(), "[padgf] %u %x %x %u %u %u %u", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6]) == 7)
                             replay.push_back(e), byFrame = true;
+                        else if (PosEntry p{}; std::sscanf(line.c_str(), "[padpos] %u %u %u %x %x %u %u %u %u %x", &p.key.played, &p.key.states, &p.key.frames,
+                                                           &p.b[0], &p.b[1], &p.b[2], &p.b[3], &p.b[4], &p.b[5], &p.timer) == 10)
+                            posReplay.push_back(p);
                     }
                 }
             }
@@ -719,12 +736,29 @@ namespace ps2_stubs
                     for (int k = 0; k < 6; ++k)
                         data[2 + k] = static_cast<uint8_t>((*e)[1 + k]);
             }
+            if (!posReplay.empty())
+            {
+                static size_t next = 0;
+                for (; next < posReplay.size() && posReplay[next].key <= pos.key; ++next)
+                    if (posReplay[next].key == pos.key && posReplay[next].timer != pos.timer)
+                    {
+                        static unsigned off = 0;
+                        if (off++ < 20)
+                            std::cerr << "[sync] input " << next << ": timer " << pos.seconds() << " s, recorded bits " << std::hex << posReplay[next].timer
+                                      << ", now " << pos.timer << std::dec << std::endl;
+                    }
+                if (next != 0)
+                    for (int k = 0; k < 6; ++k)
+                        data[2 + k] = static_cast<uint8_t>(posReplay[next - 1].b[k]);
+            }
             static uint8_t seen[6] = {0xFF, 0xFF, 0, 0, 0, 0};
             if (std::memcmp(data + 2, seen, 6) != 0)
             {
                 std::memcpy(seen, data + 2, 6);
-                char line[64];
-                std::snprintf(line, sizeof line, "[padrec] %u %02x %02x %u %u %u %u", reads, data[2], data[3], data[4], data[5], data[6], data[7]);
+                char line[160];
+                std::snprintf(line, sizeof line, "[padrec] %u %02x %02x %u %u %u %u\n[padpos] %u %u %u %02x %02x %u %u %u %u %08x",
+                              reads, data[2], data[3], data[4], data[5], data[6], data[7], pos.key.played, pos.key.states, pos.key.frames,
+                              data[2], data[3], data[4], data[5], data[6], data[7], pos.timer);
                 std::cerr << line << std::endl;
             }
         }
