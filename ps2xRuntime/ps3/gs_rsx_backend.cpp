@@ -459,15 +459,28 @@ namespace
         rsxSetCullFaceEnable(c, GCM_FALSE);
     }
 
-    // USRDIR/rsx_dump: every 30 s the three surfaces are saved (512x512 ARGB each) as rsx_dump_<n>.raw, for checking.
+    // USRDIR/rsx_dump: the three surfaces are saved (512x512 ARGB each) as rsx_dump_<n>.raw, for checking.
+    // The file may hold "start_s interval_ms count" (default 0 30000 12); start counts from the first frame.
     void dumpSurfaces(uint64_t dispfb)
     {
-        static const bool on = access("/dev_hdd0/game/SH2PS3000/USRDIR/rsx_dump", F_OK) == 0;
-        static uint64_t next = 0;
-        static int n = 0;
-        if (!on || nowUs() < next || n >= 12)
+        static uint64_t next = 0, interval = 30000000;
+        static int n = 0, count = -1;
+        if (count < 0)
+        {
+            count = 0;
+            if (std::FILE *f = std::fopen("/dev_hdd0/game/SH2PS3000/USRDIR/rsx_dump", "r"))
+            {
+                unsigned startS = 0, intervalMs = 30000, cnt = 12;
+                std::fscanf(f, "%u %u %u", &startS, &intervalMs, &cnt);
+                std::fclose(f);
+                next = nowUs() + startS * 1000000ull;
+                interval = intervalMs * 1000ull;
+                count = static_cast<int>(cnt);
+            }
+        }
+        if (n >= count || nowUs() < next)
             return;
-        next = nowUs() + 30000000;
+        next = nowUs() + interval;
         waitIdle();
         std::vector<uint8_t> copy(3 * T * T * 4);
         for (int i = 0; i < 3; ++i)
