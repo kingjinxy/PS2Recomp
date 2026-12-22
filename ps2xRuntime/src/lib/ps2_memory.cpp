@@ -2311,8 +2311,28 @@ void PS2Memory::processPendingTransfers()
         if (!ps2vif::worker->process)
             ps2vif::worker->process = [this](const std::vector<ps2vif::Chunk> &work)
             {
+                // USRDIR/ee_alone holds a pad read number: from there on the work is dropped, so the game thread can be
+                // timed without VIF1, VU1, the GIF and the GS. Measurement only: nothing is drawn.
+                static const unsigned dropFrom = [] {
+                    unsigned n = 0;
+#ifdef PS2X_PLATFORM_PS3
+                    if (FILE *f = std::fopen("/dev_hdd0/game/SH2PS3000/USRDIR/ee_alone", "r"))
+                    {
+                        if (std::fscanf(f, "%u", &n) != 1)
+                            n = 0;
+                        std::fclose(f);
+                    }
+#endif
+                    return n;
+                }();
+                const bool drop = dropFrom && ps2prof::padReads.load(std::memory_order_relaxed) >= dropFrom;
+                static bool told = false;
+                if (drop && !told)
+                    told = true, std::cerr << "[ee-alone] graphics work dropped from pad read " << dropFrom << std::endl;
                 for (const ps2vif::Chunk &c : work)
-                    if (c.vif1)
+                    if (drop)
+                        break;
+                    else if (c.vif1)
                         processVIF1Data(c.data.data(), static_cast<uint32_t>(c.data.size()));
                     else
                         submitGifPacket(GifPathId::Path3, c.data.data(), static_cast<uint32_t>(c.data.size()), false);

@@ -312,7 +312,9 @@ enum class Ps2VecOp
 };
 
 // Lane by lane through the scalar helpers; only reached when a result lane has exponent 255.
-PS2_FLOAT_NOINLINE inline __m128 ps2_vslow(__m128 a, __m128 b, Ps2VecOp op)
+// By reference: by value, the PPU ABI packs a and b into integer registers through memory on the hot path too
+// (up to 8 load-hit-store stalls per operation).
+PS2_FLOAT_NOINLINE inline __m128 ps2_vslow(const __m128 &a, const __m128 &b, Ps2VecOp op)
 {
     alignas(16) float la[4], lb[4], lr[4];
     _mm_store_ps(la, a);
