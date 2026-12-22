@@ -260,7 +260,21 @@ namespace ps2recomp
 
     std::string CodeGenerator::translateVUInstruction(const Instruction &inst)
     {
-        return VuTranslator(*this).translate(inst);
+        std::string code = VuTranslator(*this).translate(inst);
+        // VU0 macro FMAC ops (add/sub/mul/madd/msub/opmsub, A forms write ACC) set
+        // MAC and status flags. Emitted only in functions that read them (cfc2 vi16/vi17).
+        if (m_vu0Flags && inst.rs >= COP2_CO)
+        {
+            const bool special2 = (inst.function & 0x3F) >= 0x3C;
+            const uint32_t f = special2 ? ((((inst.raw >> 6) & 0x1F) << 2) | (inst.raw & 0x3)) : (inst.function & 0x3F);
+            const bool fmac = f < 0x10 || (f >= 0x18 && f <= 0x1C) || f == 0x1E || (f >= 0x20 && f <= 0x2A) || f == 0x2C || f == 0x2D || f == 0x2E;
+            if (fmac)
+            {
+                code += special2 ? fmt::format(" ps2Vu0Flags(ctx, ctx->vu0_acc, {});", inst.vectorInfo.vectorField)
+                                 : fmt::format(" ps2Vu0Flags(ctx, ctx->vu0_vf[{}], {});", inst.sa, inst.vectorInfo.vectorField);
+            }
+        }
+        return code;
     }
 
     CodeGenerator::AnalysisResult CodeGenerator::collectInternalBranchTargets(

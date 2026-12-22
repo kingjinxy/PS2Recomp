@@ -1089,4 +1089,70 @@ static inline void Ps2SetGprLow64(R5900Context *ctx, int reg, __m128i new_low)
             ctx_ptr->r[reg_idx] = (val);   \
     } while (0)
 
+// VU0 macro-mode flags (PCSX2 layout). MAC: Z bits 0-3 (x = bit 3), S 4-7,
+// U 8-11, O 12-15. Status: Z0 S1 U2 O3 I4 D5, sticky copies at bits 6-11.
+// dm is the instruction's dest mask (bit 3 = x), the same order as MAC.
+static inline void ps2Vu0Flags(R5900Context *ctx, __m128 v, uint32_t dm)
+{
+    uint32_t u[4];
+    std::memcpy(u, &v, sizeof(u));
+    uint32_t mac = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        const uint32_t bit = 1u << (3 - i);
+        if (!(dm & bit))
+            continue;
+        const uint32_t e = (u[i] >> 23) & 0xFF;
+        if (e == 0)
+            mac |= bit; // zero; denormals flush to zero on the VU
+        if (u[i] >> 31)
+            mac |= bit << 4;
+        if (e == 255)
+            mac |= bit << 12; // the VU clamps instead; best effort
+    }
+    ctx->vu0_mac_flags = mac;
+    const uint32_t st = ((mac & 0xF) ? 1u : 0u) | ((mac & 0xF0) ? 2u : 0u) | ((mac & 0xF000) ? 8u : 0u);
+    ctx->vu0_status = static_cast<uint16_t>((ctx->vu0_status & 0xFF0) | st | (st << 6));
+}
+
+static inline uint32_t ps2Vu0Bits(float f) { uint32_t b; std::memcpy(&b, &f, 4); return b; }
+static inline float ps2Vu0Float(uint32_t b) { float f; std::memcpy(&f, &b, 4); return f; }
+static inline bool ps2Vu0IsZero(float f) { return ((ps2Vu0Bits(f) >> 23) & 0xFF) == 0; }
+
+// I and D are recomputed by every DIV/SQRT/RSQRT, sticky IS/DS accumulate.
+static inline void ps2Vu0DivFlags(R5900Context *ctx, uint32_t id)
+{
+    ctx->vu0_status = static_cast<uint16_t>((ctx->vu0_status & ~0x30u) | id | (id << 6));
+}
+
+static inline void ps2Vu0Div(R5900Context *ctx, float fs, float ft)
+{
+    if (ps2Vu0IsZero(ft))
+    {
+        ctx->vu0_q = ps2Vu0Float(0x7F7FFFFFu | ((ps2Vu0Bits(fs) ^ ps2Vu0Bits(ft)) & 0x80000000u));
+        ps2Vu0DivFlags(ctx, ps2Vu0IsZero(fs) ? 0x10u : 0x20u);
+        return;
+    }
+    ctx->vu0_q = fs / ft;
+    ps2Vu0DivFlags(ctx, 0);
+}
+
+static inline void ps2Vu0Sqrt(R5900Context *ctx, float ft)
+{
+    ctx->vu0_q = sqrtf(fabsf(ft));
+    ps2Vu0DivFlags(ctx, (!ps2Vu0IsZero(ft) && (ps2Vu0Bits(ft) >> 31)) ? 0x10u : 0u);
+}
+
+static inline void ps2Vu0Rsqrt(R5900Context *ctx, float fs, float ft)
+{
+    if (ps2Vu0IsZero(ft))
+    {
+        ctx->vu0_q = ps2Vu0Float(0x7F7FFFFFu | (ps2Vu0Bits(fs) & 0x80000000u));
+        ps2Vu0DivFlags(ctx, ps2Vu0IsZero(fs) ? 0x10u : 0x20u);
+        return;
+    }
+    ctx->vu0_q = fs / sqrtf(fabsf(ft));
+    ps2Vu0DivFlags(ctx, (ps2Vu0Bits(ft) >> 31) ? 0x10u : 0u);
+}
+
 #endif // PS2_RUNTIME_MACROS_H

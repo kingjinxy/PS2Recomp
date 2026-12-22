@@ -39,6 +39,8 @@ namespace ps2recomp
         CodeGenerator &cg = m_codeGenerator;
         std::stringstream ss;
         cg.m_currentFunctionName = function.name;
+        cg.m_vu0Flags = std::any_of(instructions.begin(), instructions.end(), [](const Instruction &i)
+                                    { return i.opcode == OPCODE_COP2 && i.rs == COP2_CFC2 && (i.rd == VU0_CR_STATUS || i.rd == VU0_CR_MAC); });
 
         if (useHeaders)
         {
