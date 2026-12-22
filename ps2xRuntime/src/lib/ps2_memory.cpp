@@ -2408,12 +2408,16 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
         m_gifArbiter->drain();
 }
 
+void (*g_path1Tap)(const uint8_t *data, uint32_t size) = nullptr; // tools/native_chars.cpp: VU1 output trace
+
 void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately, bool path2DirectHl)
 {
     if (!data || sizeBytes < 16)
         return;
     if (pathId != GifPathId::Path1)
         vu1Wait(); // PATH1 packets of a VU1 run still in flight go first
+    if (pathId == GifPathId::Path1 && g_path1Tap)
+        g_path1Tap(data, sizeBytes);
 
     if (pathId == GifPathId::Path3)
     {

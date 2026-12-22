@@ -8,6 +8,10 @@ extern uint32_t g_vu1VifWrote[]; // ps2_vu1_core.cpp
 #include <cstring>
 
 bool (*g_vif1NativeHook)(uint32_t imm) = nullptr; // tools/native_chars.cpp: marker VIF code 0x1F
+void (*g_vif1Tap)(const uint8_t *data, uint32_t size) = nullptr; // tools/native_chars.cpp: VIF1 stream trace
+const uint8_t *g_vif1VuData = nullptr; // VU1 data memory, for the native hook
+// tools/native_chars.cpp: runs an MSCAL natively (on VU1 data memory, output through submitGifPacket) instead of VU1; true if it did.
+bool (*g_vif1MscalHook)(uint32_t entry, uint32_t itop, uint8_t *vu1Data, PS2Memory *memory) = nullptr;
 
 enum VIFCmd : uint8_t
 {
@@ -502,6 +506,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
     if (sizeBytes == 0u)
         return;
 
+    if (g_vif1Tap)
+        g_vif1Tap(data, sizeBytes);
+
     std::vector<uint8_t> joined;
     if (!m_vif1Pending.empty())
     {
@@ -648,6 +655,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
             vif1_regs.stat ^= (1u << 7); // toggle DBF
 
+            if (g_vif1MscalHook && g_vif1MscalHook(imm, runItop, m_vu1Data, this))
+                continue;
             if (m_vu1MscalCallback)
                 m_vu1MscalCallback(startPC, runTop, runItop);
             continue;
@@ -768,6 +777,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == 0x1F && g_vif1NativeHook)
         {
             vu1Wait(); // native draws follow everything VU1 output before them
+            g_vif1VuData = m_vu1Data;
             g_vif1NativeHook(imm);
             continue;
         }
