@@ -47,6 +47,8 @@ void ps3RequestQuit(); // ps3_host.cpp
 #include <unordered_map>
 #include <sstream>
 
+__attribute__((weak)) void nativeCharsInstall(PS2Runtime &); // sh2-ps3-port tools/native_chars.cpp
+
 void ps2ReportMmio(double, double);
 struct DmaKickStat { std::atomic<uint64_t> kicks{0}, tags{0}, bytes{0}, walkTicks{0}; };
 extern DmaKickStat g_dmaKick[3];
@@ -1146,6 +1148,8 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
                                       m_cpuContext.pc,
                                       elfCrc32,
                                       elfCrc32Valid);
+    if (nativeCharsInstall) // game-specific native rendering (sh2-ps3-port tools/native_chars.cpp), if linked in
+        nativeCharsInstall(*this);
 
     RUNTIME_LOG("ELF file loaded successfully. Entry point: 0x" << std::hex << m_cpuContext.pc << std::dec);
     return true;

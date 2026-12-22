@@ -7,6 +7,8 @@ extern uint32_t g_vu1VifWrote[]; // ps2_vu1_core.cpp
 #include "runtime/ps2_dropped.h"
 #include <cstring>
 
+bool (*g_vif1NativeHook)(uint32_t imm) = nullptr; // tools/native_chars.cpp: marker VIF code 0x1F
+
 enum VIFCmd : uint8_t
 {
     VIF_NOP = 0x00,
@@ -761,6 +763,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 vifUnpack(vif1_regs, m_vu1Data, PS2_VU1_DATA_SIZE / 16u - 1u, vuAddr,
                           opcode, (imm & 0x4000u) != 0u, num, data + pos, g_vu1Pending ? g_vu1VifWrote : nullptr);
             pos += totalBytes;
+            continue;
+        }
+        else if (opcode == 0x1F && g_vif1NativeHook)
+        {
+            vu1Wait(); // native draws follow everything VU1 output before them
+            g_vif1NativeHook(imm);
             continue;
         }
         else
