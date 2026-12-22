@@ -289,8 +289,18 @@ public:
 
     // EE timers advance from the scheduler's emulated EE-cycle clock. The
     // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
-    uint32_t advanceEeTimers(uint64_t eeCycles) noexcept;
-    [[nodiscard]] uint64_t cyclesUntilNextEeTimerInterrupt() const noexcept;
+    // Runs at every guest call and loop checkpoint, so the cycles are only added up until something can happen: the
+    // next timer interrupt, IPU output or GIF_STAT.FQC to clear (m_timerBatch). Register accesses apply them first.
+    uint32_t advanceEeTimers(uint64_t eeCycles) noexcept
+    {
+#ifdef PS2X_TIMER_VERIFY
+        return advanceEeTimersVerify(eeCycles);
+#else
+        m_timerPending += eeCycles;
+        return m_timerPending < m_timerBatch ? 0u : advanceEeTimersNow();
+#endif
+    }
+    [[nodiscard]] uint64_t cyclesUntilNextEeTimerInterrupt() noexcept;
     void resetEeTimers() noexcept;
 
     using GifPacketCallback = std::function<void(const uint8_t *, uint32_t)>;
@@ -436,6 +446,18 @@ public:
     };
 
     std::array<EeTimer, 4> m_eeTimers{};
+    uint64_t m_timerPending = 0; // EE cycles not yet applied to m_eeTimers
+    uint64_t m_timerBatch = 0;   // apply them once there are this many
+    uint32_t m_timerLateInterrupts = 0;
+    static uint32_t stepEeTimers(std::array<EeTimer, 4> &timers, uint64_t eeCycles) noexcept;
+    uint32_t advanceEeTimersNow() noexcept;
+    uint32_t advanceEeTimersVerify(uint64_t eeCycles) noexcept;
+    void settleEeTimers() noexcept; // before a register is read
+    void restartEeTimerBatch() noexcept // before a register is written, or state advanceEeTimersNow() looks at changes
+    {
+        settleEeTimers();
+        m_timerBatch = 0;
+    }
     bool tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr);
     bool tryStartIpuDma(uint32_t channelBase, uint32_t chcr);
     void serviceIpuDma();

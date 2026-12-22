@@ -868,13 +868,14 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         flushIopCycles();
     }
 
-    if (m_checkpointPending.load(std::memory_order_acquire) ||
-        m_stopRequested.load(std::memory_order_acquire))
+    // Relaxed: on a hit, processPendingEvents() reads them again with acquire (an isync per call on the PPU otherwise).
+    if (m_checkpointPending.load(std::memory_order_relaxed) ||
+        m_stopRequested.load(std::memory_order_relaxed))
     {
         return true;
     }
 
-    const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
+    const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_relaxed);
     if (nextEventCycle != 0u && m_eeCycle >= nextEventCycle)
     {
         m_checkpointPending.store(true, std::memory_order_release);

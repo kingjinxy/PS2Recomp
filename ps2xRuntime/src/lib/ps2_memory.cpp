@@ -416,10 +416,23 @@ bool PS2Memory::initialize(size_t ramSize)
 void PS2Memory::resetEeTimers() noexcept
 {
     m_eeTimers = {};
+    m_timerPending = m_timerBatch = 0u;
+    m_timerLateInterrupts = 0u;
 }
 
-uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+void PS2Memory::settleEeTimers() noexcept
 {
+    if (m_timerPending == 0u)
+        return;
+    m_timerLateInterrupts |= stepEeTimers(m_eeTimers, m_timerPending); // none: fewer cycles than the next one is away
+    m_timerBatch -= std::min(m_timerBatch, m_timerPending);
+    m_timerPending = 0u;
+}
+
+uint32_t PS2Memory::advanceEeTimersNow() noexcept
+{
+    const uint64_t eeCycles = m_timerPending;
+    m_timerPending = 0u;
     if (eeCycles == 0u)
     {
         return 0u;
@@ -439,10 +452,53 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
     if (gifStatIt != m_ioRegisters.end())
         gifStatIt->second &= ~kGifFqcMask;
 
-    uint32_t interruptMask = 0u;
-    for (size_t index = 0; index < m_eeTimers.size(); ++index)
+    const uint32_t interruptMask = stepEeTimers(m_eeTimers, eeCycles) | m_timerLateInterrupts;
+    m_timerLateInterrupts = 0u;
+    // The IPU counts every step while it holds back output or fromIPU is running.
+    constexpr uint32_t kFromIpuChcr = 0x1000B000u;
+    m_timerBatch = m_ipu.outputWaiting() || (m_ioRegisters[kFromIpuChcr] & 0x100u) != 0u
+                       ? 1u
+                       : std::min<uint64_t>(cyclesUntilNextEeTimerInterrupt(), kEeClockHz);
+    return interruptMask;
+}
+
+#ifdef PS2X_TIMER_VERIFY
+// The old way beside the new one: timers stepped at every call, compared after each.
+uint32_t PS2Memory::advanceEeTimersVerify(uint64_t eeCycles) noexcept
+{
+    static std::array<EeTimer, 4> shadow;
+    static uint64_t calls = 0, applied = 0, differ = 0, interrupts = 0;
+    if (m_timerBatch == 0u) // registers may have been written
+        shadow = m_eeTimers;
+    const bool busy = m_ipu.outputWaiting() || (m_ioRegisters[0x1000B000u] & 0x100u) || (m_ioRegisters[0x10003020u] & 0x1F000000u);
+    const uint32_t expected = stepEeTimers(shadow, eeCycles);
+    m_timerPending += eeCycles;
+    const bool now = m_timerPending >= m_timerBatch;
+    const uint32_t got = now ? advanceEeTimersNow() : 0u;
+    auto timers = m_eeTimers;
+    stepEeTimers(timers, m_timerPending);
+    bool same = got == expected && (now || !busy);
+    for (size_t i = 0; i < timers.size(); ++i)
+        same = same && timers[i].count == shadow[i].count && timers[i].mode == shadow[i].mode && timers[i].clockRemainder == shadow[i].clockRemainder;
+    ++calls, applied += now, interrupts += expected != 0u;
+    if (!same && differ++ < 20)
+        std::cerr << "[timer-verify] differs at call " << calls << ": interrupts " << got << " expected " << expected << " applied " << now << " busy " << busy << std::endl;
+    if ((calls & 0x3FFFFFu) == 0u || calls == 100000u)
+        std::cerr << "[timer-verify] " << calls << " calls, " << applied << " applied, " << interrupts << " with interrupts, " << differ << " differ" << std::endl;
+    return expected;
+}
+#endif
+
+uint32_t PS2Memory::stepEeTimers(std::array<EeTimer, 4> &timers, uint64_t eeCycles) noexcept
+{
+    if (eeCycles == 0u)
     {
-        EeTimer &timer = m_eeTimers[index];
+        return 0u;
+    }
+    uint32_t interruptMask = 0u;
+    for (size_t index = 0; index < timers.size(); ++index)
+    {
+        EeTimer &timer = timers[index];
         if ((timer.mode & kEeTimerModeCue) == 0u)
         {
             continue;
@@ -502,8 +558,9 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
     return interruptMask;
 }
 
-uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
+uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() noexcept
 {
+    settleEeTimers();
     uint64_t nearest = std::numeric_limits<uint64_t>::max();
     for (const EeTimer &timer : m_eeTimers)
     {
@@ -846,6 +903,7 @@ uint64_t PS2Memory::read64(uint32_t address)
     // libmpeg polls IPU_CMD/IPU_TOP with ld: DATA in the low word, BUSY in bit 63.
     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
     {
+        restartEeTimerBatch();
         serviceIpuDma();
         return static_cast<uint64_t>(m_ipu.readRegister(address)) |
                (static_cast<uint64_t>(m_ipu.readRegister(address + 4u)) << 32);
@@ -875,6 +933,7 @@ __m128i PS2Memory::read128(uint32_t address)
     if (!scratch && physAddr == 0x10007000u) // IPU_out_FIFO
     {
         alignas(16) uint8_t fifoData[16];
+        restartEeTimerBatch();
         m_ipu.readOutputFifo(fifoData);
         serviceIpuDma();
         return _mm_loadu_si128(reinterpret_cast<const __m128i *>(fifoData));
@@ -1129,6 +1188,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
     {
         alignas(16) uint8_t fifoData[16];
         _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
+        restartEeTimerBatch();
         m_ipu.writeInputFifo(fifoData);
         return;
     }
@@ -1172,6 +1232,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
 
 bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 {
+    restartEeTimerBatch();
     if ((address >= 0x10003C00u && address < 0x10003E00u) || (address >= 0x10003000u && address < 0x10003100u))
         ps2vif::idle();
     size_t timerIndex = 0u;
@@ -2112,6 +2173,7 @@ void PS2Memory::processPendingTransfers()
     {
         constexpr uint32_t kGifStat = 0x10003020u;
         constexpr uint32_t kGifFqcMask = 0x1F000000u;
+        restartEeTimerBatch(); // FQC goes back to 0 at the next checkpoint
         uint32_t &gifStat = m_ioRegisters[kGifStat];
         gifStat = (gifStat & ~kGifFqcMask) | (observedGifQwc << 24u);
     }
@@ -2785,6 +2847,7 @@ int PS2Memory::pollDmaRegisters()
 
 uint32_t PS2Memory::readIORegister(uint32_t address)
 {
+    settleEeTimers();
     if ((address >= 0x10003C00u && address < 0x10003E00u) || (address >= 0x10003000u && address < 0x10003100u))
         ps2vif::idle();
     size_t timerIndex = 0u;
@@ -2826,6 +2889,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
 
     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
     {
+        restartEeTimerBatch();
         // Pollers wait for BUSY to clear, which needs fromIPU to keep draining output.
         serviceIpuDma();
         return m_ipu.readRegister(address);

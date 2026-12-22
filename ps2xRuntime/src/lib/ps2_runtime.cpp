@@ -1565,7 +1565,9 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    if (!hasFunction(targetPc))
+    uint32_t slot = 0u;
+    RecompiledFunction targetFn = generatedFunctionTableSlot(targetPc, slot) ? g_ps2RecompiledFunctionTable[slot] : nullptr;
+    if (!targetFn && !hasFunction(targetPc))
     {
         reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
 
@@ -1587,7 +1589,10 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    RecompiledFunction targetFn = lookupFunction(targetPc);
+    if (targetFn)
+        pushDispatchPc(targetPc);
+    else
+        targetFn = lookupFunction(targetPc);
     const uint32_t entryPc = ctx->pc;
     targetFn(rdram, ctx, this);
 
@@ -2994,14 +2999,21 @@ namespace ps2g
         ps2prof::Scope prof(ps2prof::MMIO);
         runtime->kickGifDmaChainFromMMIO(rdram, ctx, dPcrValue, dStatValue, tadr, chcr);
     }
-    uint8_t Load8(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load8(rdram, ctx, vaddr); }
-    uint16_t Load16(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load16(rdram, ctx, vaddr); }
-    uint32_t Load32(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load32(rdram, ctx, vaddr); }
-    uint64_t Load64(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load64(rdram, ctx, vaddr); }
-    __m128i Load128(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load128(rdram, ctx, vaddr); }
-    void Store8(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store8(rdram, ctx, vaddr, value); }
-    void Store16(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store16(rdram, ctx, vaddr, value); }
-    void Store32(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store32(rdram, ctx, vaddr, value); }
-    void Store64(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store64(rdram, ctx, vaddr, value); }
-    void Store128(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m128i value) { ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store128(rdram, ctx, vaddr, value); }
+    // The scratchpad is plain memory: aligned accesses inside it go straight there. (PS2Memory's path translates the
+    // address and can throw; with the profiler on, each access was also timed.) Anything else takes the full path.
+    template <class T> inline uint8_t *scratchpad(uint32_t vaddr)
+    {
+        const uint32_t offset = vaddr - PS2_SCRATCHPAD_BASE;
+        return offset < PS2_SCRATCHPAD_SIZE && (offset & (sizeof(T) - 1u)) == 0u ? ps2GetScratchpadHostPtr() + offset : nullptr;
+    }
+    uint8_t Load8(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { if (const uint8_t *p = scratchpad<uint8_t>(vaddr)) return Ps2LoadLE<uint8_t>(p); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load8(rdram, ctx, vaddr); }
+    uint16_t Load16(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { if (const uint8_t *p = scratchpad<uint16_t>(vaddr)) return Ps2LoadLE<uint16_t>(p); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load16(rdram, ctx, vaddr); }
+    uint32_t Load32(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { if (const uint8_t *p = scratchpad<uint32_t>(vaddr)) return Ps2LoadLE<uint32_t>(p); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load32(rdram, ctx, vaddr); }
+    uint64_t Load64(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { if (const uint8_t *p = scratchpad<uint64_t>(vaddr)) return Ps2LoadLE<uint64_t>(p); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load64(rdram, ctx, vaddr); }
+    __m128i Load128(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr) { if (const uint8_t *p = scratchpad<__m128i>(vaddr)) return Ps2LoadLE<__m128i>(p); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, false); return runtime->Load128(rdram, ctx, vaddr); }
+    void Store8(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value) { if (uint8_t *p = scratchpad<uint8_t>(vaddr)) return Ps2StoreLE<uint8_t>(p, value); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store8(rdram, ctx, vaddr, value); }
+    void Store16(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value) { if (uint8_t *p = scratchpad<uint16_t>(vaddr)) return Ps2StoreLE<uint16_t>(p, value); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store16(rdram, ctx, vaddr, value); }
+    void Store32(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value) { if (uint8_t *p = scratchpad<uint32_t>(vaddr)) return Ps2StoreLE<uint32_t>(p, value); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store32(rdram, ctx, vaddr, value); }
+    void Store64(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value) { if (uint8_t *p = scratchpad<uint64_t>(vaddr)) return Ps2StoreLE<uint64_t>(p, value); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store64(rdram, ctx, vaddr, value); }
+    void Store128(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m128i value) { if (uint8_t *p = scratchpad<__m128i>(vaddr)) return Ps2StoreLE<__m128i>(p, value); ps2prof::Scope prof(ps2prof::MMIO); MmioTimer timer(vaddr, true); runtime->Store128(rdram, ctx, vaddr, value); }
 }

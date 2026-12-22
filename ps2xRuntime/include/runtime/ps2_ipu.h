@@ -42,6 +42,7 @@ public:
     void feedDmaInput(const uint8_t *data, size_t size);
     size_t takeOutput(uint8_t *destination, size_t maxBytes);
     // Decoded data becomes visible after a hardware-like latency; games re-arm fromIPU expecting the IPU to lag.
+    bool outputWaiting() const noexcept { return m_releasedBytes < m_output.size(); } // advance() has work to do
     size_t outputBytes() const noexcept { return std::min(m_output.size(), m_releasedBytes); }
     void advance(uint64_t eeCycles);
     // Latency before output becomes visible: games re-arm fromIPU right after starting a command and
