@@ -109,6 +109,58 @@ namespace
         return (sourceCount * ((bitsPerVector + 7u) / 8u) + 3u) & ~3u;
     }
 
+    // The common UNPACKs: no write mask, no row add, CL >= WL (plain or skipping write). Same writes as vifUnpack() below,
+    // which tests every option for every component (PS3: ~40 ns a vector against ~295). Returns false if the UNPACK needs that one.
+    bool vifUnpackPlain(const VIFRegisters &regs, uint8_t *vuData, uint32_t addrMask, uint32_t vuAddr,
+                        uint8_t opcode, bool zeroExtend, uint8_t num, const uint8_t *src, uint32_t *written)
+    {
+        const uint32_t mode = regs.mode & 3u, format = opcode & 0xFu;
+        const uint32_t cl = (regs.cycle & 0xFFu) ? regs.cycle & 0xFFu : 1u, wl = ((regs.cycle >> 8) & 0xFFu) ? (regs.cycle >> 8) & 0xFFu : 1u;
+        if ((opcode & 0x10u) != 0u || mode == 1u || mode == 2u || cl < wl || (format & 3u) == 3u)
+            return false;
+        auto run = [&](uint32_t bytes, auto &&write)
+        {
+            uint32_t inCycle = 0u;
+            for (uint32_t left = num ? num : 256u; left != 0u; --left)
+            {
+                vuAddr &= addrMask;
+                uint8_t *dst = vuData + vuAddr * 16u;
+                if (written)
+                    written[vuAddr / 32u] |= 1u << (vuAddr % 32u);
+                write(dst, src);
+                src += bytes;
+                ++vuAddr;
+                if (++inCycle == wl)
+                    inCycle = 0u, vuAddr += cl - wl;
+            }
+        };
+        auto put = [](uint8_t *dst, uint32_t field, uint32_t v) { Ps2StoreLE<uint32_t>(dst + field * 4u, v); };
+        auto w = [](const uint8_t *p, uint32_t i) { return Ps2LoadLE<uint32_t>(p + i * 4u); };
+        auto formats = [&](auto &&h, auto &&b) // h, b: 16- and 8-bit component i, extended
+        {
+            switch (format)
+            {
+            case 0x0: run(4u, [&](uint8_t *d, const uint8_t *s) { const uint32_t v = w(s, 0); put(d, 0, v), put(d, 1, v), put(d, 2, v), put(d, 3, v); }); break;
+            case 0x1: run(2u, [&](uint8_t *d, const uint8_t *s) { const uint32_t v = h(s, 0); put(d, 0, v), put(d, 1, v), put(d, 2, v), put(d, 3, v); }); break;
+            case 0x2: run(1u, [&](uint8_t *d, const uint8_t *s) { const uint32_t v = b(s, 0); put(d, 0, v), put(d, 1, v), put(d, 2, v), put(d, 3, v); }); break;
+            case 0x4: run(8u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = w(s, 0), y = w(s, 1); put(d, 0, x), put(d, 1, y), put(d, 2, x), put(d, 3, y); }); break;
+            case 0x5: run(4u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = h(s, 0), y = h(s, 1); put(d, 0, x), put(d, 1, y), put(d, 2, x), put(d, 3, y); }); break;
+            case 0x6: run(2u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = b(s, 0), y = b(s, 1); put(d, 0, x), put(d, 1, y), put(d, 2, x), put(d, 3, y); }); break;
+            case 0x8: run(12u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = w(s, 0), y = w(s, 1), z = w(s, 2); put(d, 0, x), put(d, 1, y), put(d, 2, z); }); break;
+            case 0x9: run(6u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = h(s, 0), y = h(s, 1), z = h(s, 2); put(d, 0, x), put(d, 1, y), put(d, 2, z); }); break;
+            case 0xA: run(3u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = b(s, 0), y = b(s, 1), z = b(s, 2); put(d, 0, x), put(d, 1, y), put(d, 2, z); }); break;
+            case 0xC: run(16u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = w(s, 0), y = w(s, 1), z = w(s, 2), v = w(s, 3); put(d, 0, x), put(d, 1, y), put(d, 2, z), put(d, 3, v); }); break;
+            case 0xD: run(8u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = h(s, 0), y = h(s, 1), z = h(s, 2), v = h(s, 3); put(d, 0, x), put(d, 1, y), put(d, 2, z), put(d, 3, v); }); break;
+            case 0xE: run(4u, [&](uint8_t *d, const uint8_t *s) { const uint32_t x = b(s, 0), y = b(s, 1), z = b(s, 2), v = b(s, 3); put(d, 0, x), put(d, 1, y), put(d, 2, z), put(d, 3, v); }); break;
+            }
+        };
+        if (zeroExtend)
+            formats([](const uint8_t *p, uint32_t i) { return uint32_t(Ps2LoadLE<uint16_t>(p + i * 2u)); }, [](const uint8_t *p, uint32_t i) { return uint32_t(p[i]); });
+        else
+            formats([](const uint8_t *p, uint32_t i) { return uint32_t(int32_t(int16_t(Ps2LoadLE<uint16_t>(p + i * 2u)))); }, [](const uint8_t *p, uint32_t i) { return uint32_t(int32_t(int8_t(p[i]))); });
+        return true;
+    }
+
     // Writes one UNPACK into VU data memory. vuAddr is in quadwords and wraps at addrMask.
     // written: if set, a bit per quadword the unpack writes.
     void vifUnpack(VIFRegisters &regs, uint8_t *vuData, uint32_t addrMask, uint32_t vuAddr,
@@ -465,7 +517,8 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
                 break;
             }
             // VIF0 has no TOPS register, so the FLG bit is ignored.
-            if (m_vu0Data)
+            if (m_vu0Data && !vifUnpackPlain(vif0_regs, m_vu0Data, PS2_VU0_DATA_SIZE / 16u - 1u, imm & 0x3FFu,
+                                             opcode, (imm & 0x4000u) != 0u, num, data + pos, nullptr))
                 vifUnpack(vif0_regs, m_vu0Data, PS2_VU0_DATA_SIZE / 16u - 1u, imm & 0x3FFu,
                           opcode, (imm & 0x4000u) != 0u, num, data + pos);
             pos += totalBytes;
@@ -768,7 +821,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             uint32_t vuAddr = imm & 0x3FFu;
             if ((imm & 0x8000u) != 0u)
                 vuAddr += vif1_regs.tops & 0x3FFu;
-            if (m_vu1Data)
+            if (m_vu1Data && !vifUnpackPlain(vif1_regs, m_vu1Data, PS2_VU1_DATA_SIZE / 16u - 1u, vuAddr, opcode,
+                                             (imm & 0x4000u) != 0u, num, data + pos, g_vu1Pending ? g_vu1VifWrote : nullptr))
                 vifUnpack(vif1_regs, m_vu1Data, PS2_VU1_DATA_SIZE / 16u - 1u, vuAddr,
                           opcode, (imm & 0x4000u) != 0u, num, data + pos, g_vu1Pending ? g_vu1VifWrote : nullptr);
             pos += totalBytes;
