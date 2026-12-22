@@ -1649,7 +1649,7 @@ void VU1Interpreter::finishPending()
         }
     if (ok)
     {
-        const uint8_t *packet = tr.packets.data();
+        const uint8_t *packet = tr.packetBytes();
         for (uint32_t bytes : tr.sizes)
             p->memory->submitGifPacket(GifPathId::Path1, packet, bytes), packet += bytes;
     }
@@ -1726,6 +1726,8 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
             tr.state = m_state;
             tr.cycles = 0;
             tr.packets.clear(), tr.sizes.clear();
+            tr.packetData = nullptr;
+            tr.codeGeneration = m_unit == Unit::VU1 ? memory->getVU1CodeGeneration() : memory->getVU0CodeGeneration();
             tr.mem = nullptr, tr.maxCycles = maxCycles;
             static const bool sync = std::getenv("PS2X_VU_SYNC") != nullptr;
             if (asyncOk && !verify && !sync && g_vu1Start && m_unit == Unit::VU1)
@@ -1761,7 +1763,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
                     m_state = tr.state;
                     if (!tr.mem)
                         std::memcpy(vuData, tr.data, memSize);
-                    const uint8_t *packet = tr.packets.data();
+                    const uint8_t *packet = tr.packetBytes();
                     for (uint32_t size : tr.sizes)
                         memory->submitGifPacket(GifPathId::Path1, packet, size), packet += size;
                     m_cycle = m_state.cycles;

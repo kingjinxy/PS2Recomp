@@ -54,6 +54,10 @@ struct Vu1Translated
     // that succeeds within maxCycles; one that fails leaves it as it was, for the interpreter to start over on.
     uint8_t *mem = nullptr;
     uint64_t maxCycles = ~0ull;
+    // Where the packets are if not in packets (the SPUs' output buffer, good until the program's next run); else null.
+    const uint8_t *packetData = nullptr;
+    const uint8_t *packetBytes() const { return packetData ? packetData : packets.data(); }
+    uint64_t codeGeneration = ~0ull; // changes with every write to the unit's code: spares comparing the program
 };
 using Vu1TranslatedFn = bool (*)(const uint8_t *code, Vu1Translated &io);
 inline Vu1TranslatedFn g_vu1Translated = nullptr;
