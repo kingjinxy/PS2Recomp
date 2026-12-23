@@ -1464,6 +1464,23 @@ void register_code_generator_tests()
             t.IsTrue(out.find("ctx->vu0_vf[22]") == std::string::npos, "S2 must not use rs(format) as register index");
         });
 
+        tc.Run("VCLIPw sets the positive flag first and compares with |w|", [](TestCase &t) {
+            Instruction inst{};
+            inst.opcode = OPCODE_COP2;
+            inst.rs = COP2_CO | 0xE; // format + destination mask bits (xyz)
+            inst.rt = 8;
+            inst.rd = 12;
+            inst.function = 0x3F; // Special2 path, broadcast w
+            inst.vectorInfo.vectorField = 0xE;
+            inst.raw = (((VU0_S2_VCLIPw >> 2) & 0x1F) << 6) | (VU0_S2_VCLIPw & 0x3);
+
+            CodeGenerator gen({}, {});
+            std::string out = gen.translateInstruction(inst);
+
+            t.IsTrue(out.find("((gt_mask & 0x1) << 0) | ((lt_mask & 0x1) << 1)") != std::string::npos, "bit 0 should be x > |w|, bit 1 x < -|w|");
+            t.IsTrue(out.find("_mm_set1_epi32(0x7FFFFFFF)") != std::string::npos, "the sign of w should be dropped");
+        });
+
         tc.Run("VU0 S2 VI memory ops use rd as VI base register", [](TestCase &t) {
             Instruction inst{};
             inst.opcode = OPCODE_COP2;
