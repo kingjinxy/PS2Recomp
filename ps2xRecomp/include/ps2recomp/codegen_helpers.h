@@ -24,6 +24,19 @@ namespace ps2recomp::codegen
         return literal;
     }
 
+    // Translated code that can call the runtime, which may read ctx->pc and the delay-slot fields.
+    inline bool callsRuntime(const std::string &code)
+    {
+        return code.find("ps2g::") != std::string::npos || code.find("ps2_syscalls::") != std::string::npos ||
+               code.find("ps2_stubs::") != std::string::npos || code.find("ctx->pc") != std::string::npos;
+    }
+
+    // Translated code with a guest load or store, whose rare path sets those fields itself (PS2_AT in ps2_runtime_macros.h).
+    inline bool accessesMemory(const std::string &code)
+    {
+        return code.find("READ") != std::string::npos || code.find("WRITE") != std::string::npos;
+    }
+
     inline std::string vuMaskExpr(uint8_t dest_mask)
     {
         return fmt::format("_mm_castsi128_ps(_mm_set_epi32({}, {}, {}, {}))",

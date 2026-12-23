@@ -11,6 +11,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <cassert>
+#include <cfenv>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -644,6 +645,7 @@ void noteCatch()
 void EeScheduler::run()
 {
     assertExecutor();
+    std::fesetround(FE_TOWARDZERO); // this thread runs the guest: ADD.S, SUB.S and MUL.S truncate (ps2_runtime_macros.h)
     ps2prof::start();
     g_runSp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
     m_running.store(true, std::memory_order_release);

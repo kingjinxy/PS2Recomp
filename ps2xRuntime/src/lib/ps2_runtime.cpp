@@ -2975,6 +2975,20 @@ namespace ps2g
             sprof::hit(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
         return runtime->dispatchGuestBranch(rdram, ctx, targetPc, sourcePc, fallthroughPc, kind, debugName);
     }
+    bool dispatchDirectCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc)
+    {
+        ++ps2prof::guestCalls;
+        if (sprof::on)
+            sprof::hit(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+        return runtime->dispatchGuestBranch(rdram, ctx, targetPc, fallthroughPc - 8u, fallthroughPc, Ps2GuestBranchKind::DirectCall, "JAL");
+    }
+    bool dispatchIndirectCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc)
+    {
+        ++ps2prof::guestCalls;
+        if (sprof::on)
+            sprof::hit(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+        return runtime->dispatchGuestBranch(rdram, ctx, targetPc, fallthroughPc - 8u, fallthroughPc, Ps2GuestBranchKind::IndirectCall, "JALR");
+    }
     bool eeCheckpointDue(PS2Runtime *runtime, uint32_t cycles) noexcept
     {
         ++ps2prof::checkpoints;

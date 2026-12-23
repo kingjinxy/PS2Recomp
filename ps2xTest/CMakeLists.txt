@@ -60,6 +60,10 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(ps2_test_lib PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
+if(NOT MSVC)
+    target_compile_options(ps2_test_lib PRIVATE -frounding-math) # the float tests change the rounding mode
+endif()
+
 add_executable(ps2x_tests
     src/main.cpp
     $<TARGET_OBJECTS:ps2_test_function_table>

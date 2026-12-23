@@ -350,8 +350,8 @@ bool PS2Memory::initialize(size_t ramSize)
     try
     {
         // Allocate main RAM
-        m_rdram = new uint8_t[ramSize];
-        std::memset(m_rdram, 0, ramSize);
+        m_rdram = new uint8_t[ramSize + 16u]; // a misaligned access at the last address runs past the end (PS2_PLAIN_RAM)
+        std::memset(m_rdram, 0, ramSize + 16u);
 
         // Allocate scratchpad
         m_scratchpad = new uint8_t[PS2_SCRATCHPAD_SIZE];

@@ -1,6 +1,7 @@
 #ifndef PS2_RUNTIME_MACROS_H
 #define PS2_RUNTIME_MACROS_H
 #include <cstdint>
+#include <cfenv>
 #include <cmath>
 #include <cstring>
 #include <bit>
@@ -145,6 +146,14 @@ static inline uint32_t ps2_plzcw32(uint32_t x)
 // One case is left to the host: ADD.S/SUB.S/MUL.S and the vector operations do not look for an operand with
 // exponent 0 and a non-zero mantissa, so it takes part with its tiny host value instead of as zero.
 // Checked against the hardware results in ps2autotests (tests/cpu/ee_fpu).
+//
+// Rounding: ADD.S, SUB.S, MUL.S and the vector operations truncate, so the thread that runs the guest rounds toward zero
+// (EeScheduler::run) and generated code needs -frounding-math. DIV.S and SQRT.S round to nearest on the hardware, RSQRT.S
+// matches best (33 of 34 results) with a root to nearest and a truncated quotient. Known differences, all
+// one unit in the last place:
+//   - adding opposite signs (or subtracting equal ones), the hardware drops the low bits of the smaller operand first, so its
+//     result can be one unit larger (about a third of random operands of similar size);
+//   - the hardware multiplier drops some low bits of the product, so its result can be one unit lower (about 0.1%).
 #if defined(_MSC_VER)
 #define PS2_FLOAT_NOINLINE __declspec(noinline)
 #else
@@ -155,11 +164,48 @@ constexpr uint32_t PS2_FLOAT_MAX_BITS = 0x7FFFFFFFu;
 constexpr uint32_t PS2_FLOAT_EXP_MASK = 0x7F800000u;
 constexpr uint32_t PS2_FLOAT_SIGN_MASK = 0x80000000u;
 
-// True when a host float operation cannot be trusted with x: exponent 255, or exponent 0 with a mantissa.
+// Around one host operation that rounds to nearest. The operands and the result pass through so the compiler cannot move
+// the operation out. The PS3 build knows the mode to go back to; elsewhere the caller's mode is restored.
+template <class T>
+__attribute__((always_inline)) inline uint32_t ps2_nearest_begin(T &a, T &b)
+{
+#if defined(__powerpc__) || defined(__PPC__)
+    __asm__ volatile("mtfsfi 7,0" : "+f"(a), "+f"(b));
+    return 0u;
+#elif defined(__SSE2__)
+    const uint32_t old = _mm_getcsr(), nearest = old & ~0x6000u;
+    __asm__ volatile("ldmxcsr %2" : "+x"(a), "+x"(b) : "m"(nearest));
+    return old;
+#else
+    const int old = std::fegetround();
+    volatile T x = a, y = b;
+    std::fesetround(FE_TONEAREST);
+    a = x, b = y;
+    return static_cast<uint32_t>(old);
+#endif
+}
+template <class T>
+__attribute__((always_inline)) inline T ps2_nearest_end(T r, uint32_t old)
+{
+#if defined(__powerpc__) || defined(__PPC__)
+    (void)old;
+    __asm__ volatile("mtfsfi 7,1" : "+f"(r));
+#elif defined(__SSE2__)
+    __asm__ volatile("ldmxcsr %1" : "+x"(r) : "m"(old));
+#else
+    volatile T x = r;
+    std::fesetround(static_cast<int>(old));
+    r = x;
+#endif
+    return r;
+}
+
+// True when a host float operation cannot be trusted with x: exponent 255, or exponent 0 with a mantissa. The largest
+// host float counts too: rounding toward zero, an overflow gives that instead of Inf.
 inline bool ps2_fspecial(float x)
 {
     const uint32_t t = std::bit_cast<uint32_t>(x) & 0x7FFFFFFFu;
-    return t != 0u && (t - 0x00800000u) >= 0x7F000000u;
+    return t != 0u && (t - 0x00800000u) >= 0x7EFFFFFFu;
 }
 
 inline double ps2_to_double(float x)
@@ -227,10 +273,9 @@ PS2_FLOAT_NOINLINE inline float ps2_fdiv_slow(float a, float b)
     const uint32_t ub = std::bit_cast<uint32_t>(b);
     if ((ub & PS2_FLOAT_EXP_MASK) == 0u)
         return std::bit_cast<float>(((ua ^ ub) & PS2_FLOAT_SIGN_MASK) | PS2_FLOAT_MAX_BITS);
-    const float r = a / b;
-    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
-        return r;
-    return ps2_from_double(ps2_to_double(a) / ps2_to_double(b));
+    double x = ps2_to_double(a), y = ps2_to_double(b);
+    const uint32_t old = ps2_nearest_begin(x, y);
+    return ps2_nearest_end(ps2_from_double(x / y), old);
 }
 
 // sqrt(|ft|); the result is never negative, sqrt(-0) is +0.
@@ -238,7 +283,9 @@ PS2_FLOAT_NOINLINE inline float ps2_fsqrt_slow(float a)
 {
     if ((std::bit_cast<uint32_t>(a) & PS2_FLOAT_EXP_MASK) == 0u)
         return 0.0f;
-    return ps2_from_double(std::sqrt(std::fabs(ps2_to_double(a))));
+    double x = std::fabs(ps2_to_double(a)), y = 0.0;
+    const uint32_t old = ps2_nearest_begin(x, y);
+    return ps2_nearest_end(ps2_from_double(std::sqrt(x)), old);
 }
 
 // fs / sqrt(|ft|). The sign of ft is ignored everywhere, so a zero ft gives +-max with the sign of fs alone.
@@ -247,7 +294,7 @@ PS2_FLOAT_NOINLINE inline float ps2_frsqrt_slow(float a, float b)
     if ((std::bit_cast<uint32_t>(b) & PS2_FLOAT_EXP_MASK) == 0u)
         return std::bit_cast<float>((std::bit_cast<uint32_t>(a) & PS2_FLOAT_SIGN_MASK) | PS2_FLOAT_MAX_BITS);
     // The root is rounded to a float before the division, as on the hardware.
-    const float root = ps2_from_double(std::sqrt(std::fabs(ps2_to_double(b))));
+    const float root = ps2_fsqrt_slow(b);
     return ps2_from_double(ps2_to_double(a) / static_cast<double>(root));
 }
 
@@ -255,7 +302,7 @@ PS2_FLOAT_NOINLINE inline float ps2_frsqrt_slow(float a, float b)
 inline bool ps2_fnormal(float r)
 {
     const float m = __builtin_fabsf(r);
-    return (m >= 0x1p-126f) & (m <= 0x1.fffffep127f);
+    return (m >= 0x1p-126f) & (m < 0x1.fffffep127f); // the largest float may be a truncated overflow
 }
 
 inline bool ps2_fall_normal(float a, float b, float r)
@@ -266,41 +313,49 @@ inline bool ps2_fall_normal(float a, float b, float r)
 }
 
 // The same test on the result alone. An exponent-255 operand always leaves exponent 255 in the host result
-// of an addition, subtraction or multiplication (Inf or NaN), so this finds those operands as well.
+// of an addition, subtraction or multiplication, so this finds those operands as well. (Inf or NaN; rounding toward zero
+// cannot turn those into FLT_MAX, only an overflow of ordinary operands, see ps2_fnormal.) A zero is always right: the
+// PS2 gives +-0 for an underflow too.
 
 inline float ps2_fadd(float a, float b)
 {
     const float r = a + b;
-    return ps2_fnormal(r) ? r : ps2_fadd_slow(a, b);
+    return __builtin_expect(ps2_fnormal(r), 1) || r == 0.0f ? r : ps2_fadd_slow(a, b);
 }
 
 inline float ps2_fsub(float a, float b)
 {
     const float r = a - b;
-    return ps2_fnormal(r) ? r : ps2_fsub_slow(a, b);
+    return __builtin_expect(ps2_fnormal(r), 1) || r == 0.0f ? r : ps2_fsub_slow(a, b);
 }
 
 inline float ps2_fmul(float a, float b)
 {
     const float r = a * b;
-    return ps2_fnormal(r) ? r : ps2_fmul_slow(a, b);
+    return __builtin_expect(ps2_fnormal(r), 1) || r == 0.0f ? r : ps2_fmul_slow(a, b);
 }
 
 inline float ps2_fdiv(float a, float b)
 {
-    const float r = a / b;
+    float x = a, y = b;
+    const uint32_t old = ps2_nearest_begin(x, y);
+    const float r = ps2_nearest_end(x / y, old);
     return ps2_fall_normal(a, b, r) ? r : ps2_fdiv_slow(a, b);
 }
 
 inline float ps2_fsqrt(float a)
 {
-    const float r = std::sqrt(a);
+    float x = a, y = a;
+    const uint32_t old = ps2_nearest_begin(x, y);
+    const float r = ps2_nearest_end(std::sqrt(x), old);
     return ps2_fall_normal(a, a, r) ? r : ps2_fsqrt_slow(a);
 }
 
 inline float ps2_frsqrt(float a, float b)
 {
-    const float r = a / std::sqrt(b);
+    float x = b, y = b;
+    const uint32_t old = ps2_nearest_begin(x, y);
+    const float r = a / ps2_nearest_end(std::sqrt(x), old);
     return ps2_fall_normal(a, b, r) ? r : ps2_frsqrt_slow(a, b);
 }
 
@@ -343,9 +398,9 @@ __attribute__((always_inline)) inline __m128 ps2_vfinish(__m128 a, __m128 b, __m
 {
 #ifdef PS2X_PLATFORM_PS3
     // Same test in float registers: the PPU moves floats to integer registers only through memory (load-hit-store).
-    // Exponent 255 is !(|x| <= FLT_MAX); exponent 0 is |x| < 2^-126, and x * 0 is +-0 with x's sign.
+    // Exponent 255, or an overflow truncated to FLT_MAX, is !(|x| < FLT_MAX); exponent 0 is |x| < 2^-126, and x * 0 is +-0 with x's sign.
     _Pragma("GCC unroll 4") for (int i = 0; i < 4; ++i)
-        if (!(__builtin_fabsf(r.f[i]) <= 0x1.fffffep127f))
+        if (!(__builtin_fabsf(r.f[i]) < 0x1.fffffep127f))
             return ps2_vslow(a, b, op);
     _Pragma("GCC unroll 4") for (int i = 0; i < 4; ++i)
         if (__builtin_fabsf(r.f[i]) < 0x1p-126f)
@@ -354,7 +409,8 @@ __attribute__((always_inline)) inline __m128 ps2_vfinish(__m128 a, __m128 b, __m
 #else
     const __m128i expMask = _mm_set1_epi32(0x7F800000);
     const __m128i rexp = _mm_and_si128(_mm_castps_si128(r), expMask);
-    if (_mm_movemask_epi8(_mm_cmpeq_epi32(rexp, expMask)) != 0)
+    const __m128i magnitude = _mm_and_si128(_mm_castps_si128(r), _mm_set1_epi32(0x7FFFFFFF));
+    if (_mm_movemask_epi8(_mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7F7FFFFE))) != 0) // FLT_MAX: a truncated overflow
         return ps2_vslow(a, b, op);
     const __m128i flush = _mm_and_si128(_mm_cmpeq_epi32(rexp, _mm_setzero_si128()), _mm_set1_epi32(0x7FFFFFFF));
     return _mm_castsi128_ps(_mm_andnot_si128(flush, _mm_castps_si128(r)));
@@ -559,10 +615,11 @@ static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
 #define FAST_WRITE64(addr, val) Ps2FastWrite64(rdram, (uint32_t)(addr), (uint64_t)(val))
 #define FAST_WRITE128(addr, val) Ps2FastWrite128(rdram, (uint32_t)(addr), (val))
 
-// Guest loads and stores. Main RAM first and inline: below the last quadword neither the special-address tests nor the
-// wrap at 32 MB can apply. On the PPU that takes 14 cycles against 47 through the tests (tools/ppu_bench.cpp).
+// Guest loads and stores. Main RAM first and inline: below 32 MB the special-address tests cannot apply, and only a
+// misaligned access at the last address could wrap (it reads the spare bytes PS2Memory allocates after RAM). On the PPU that takes 14 cycles against 47 through the tests (tools/ppu_bench.cpp).
 // Everything else (hardware registers, scratchpad, mirrors, the end of RAM) goes through one function per size.
-#define PS2_PLAIN_RAM(a) __builtin_expect((a) < PS2_RAM_SIZE - 15u, 1)
+#define PS2_PLAIN_RAM(a) __builtin_expect(((a) >> 25) == 0u, 1)
+static_assert(PS2_RAM_SIZE == 1u << 25);
 #if defined(_MSC_VER)
 #define PS2_OUT_OF_LINE __declspec(noinline) inline
 #else
@@ -625,21 +682,44 @@ PS2_OUT_OF_LINE void Ps2WriteOther128(PS2Runtime *runtime, uint8_t *rdram, R5900
         FAST_WRITE128(addr, value);
 }
 
+// The rare path can raise an exception, so it sets pc and the delay-slot fields. The generated code declares its own ps2_pc
+// and ps2_branch_pc around a load or store; these are for code that does not.
+constexpr uint32_t ps2_pc = 0u, ps2_branch_pc = 0u;
+#define PS2_AT(call)                       \
+    do                                     \
+    {                                      \
+        if (ps2_pc != 0u)                  \
+            ctx->pc = ps2_pc;              \
+        if (ps2_branch_pc != 0u)           \
+        {                                  \
+            ctx->in_delay_slot = true;     \
+            ctx->branch_pc = ps2_branch_pc; \
+        }                                  \
+        call;                              \
+        if (ps2_branch_pc != 0u)           \
+            ctx->in_delay_slot = false;    \
+    } while (0)
+
 #define READ8(addr) ([&]() -> uint8_t { \
     const uint32_t _addr = (uint32_t)(addr); \
-    return PS2_PLAIN_RAM(_addr) ? Ps2LoadLE<uint8_t>(rdram + _addr) : Ps2ReadOther8(runtime, rdram, ctx, _addr); }())
+    if (PS2_PLAIN_RAM(_addr)) return Ps2LoadLE<uint8_t>(rdram + _addr); \
+    uint8_t _value; PS2_AT(_value = Ps2ReadOther8(runtime, rdram, ctx, _addr)); return _value; }())
 #define READ16(addr) ([&]() -> uint16_t { \
     const uint32_t _addr = (uint32_t)(addr); \
-    return PS2_PLAIN_RAM(_addr) ? Ps2LoadLE<uint16_t>(rdram + _addr) : Ps2ReadOther16(runtime, rdram, ctx, _addr); }())
+    if (PS2_PLAIN_RAM(_addr)) return Ps2LoadLE<uint16_t>(rdram + _addr); \
+    uint16_t _value; PS2_AT(_value = Ps2ReadOther16(runtime, rdram, ctx, _addr)); return _value; }())
 #define READ32(addr) ([&]() -> uint32_t { \
     const uint32_t _addr = (uint32_t)(addr); \
-    return PS2_PLAIN_RAM(_addr) ? Ps2LoadLE<uint32_t>(rdram + _addr) : Ps2ReadOther32(runtime, rdram, ctx, _addr); }())
+    if (PS2_PLAIN_RAM(_addr)) return Ps2LoadLE<uint32_t>(rdram + _addr); \
+    uint32_t _value; PS2_AT(_value = Ps2ReadOther32(runtime, rdram, ctx, _addr)); return _value; }())
 #define READ64(addr) ([&]() -> uint64_t { \
     const uint32_t _addr = (uint32_t)(addr); \
-    return PS2_PLAIN_RAM(_addr) ? Ps2LoadLE<uint64_t>(rdram + _addr) : Ps2ReadOther64(runtime, rdram, ctx, _addr); }())
+    if (PS2_PLAIN_RAM(_addr)) return Ps2LoadLE<uint64_t>(rdram + _addr); \
+    uint64_t _value; PS2_AT(_value = Ps2ReadOther64(runtime, rdram, ctx, _addr)); return _value; }())
 #define READ128(addr) ([&]() -> __m128i { \
     const uint32_t _addr = (uint32_t)(addr); \
-    return PS2_PLAIN_RAM(_addr) ? Ps2LoadLE<__m128i>(rdram + _addr) : Ps2ReadOther128(runtime, rdram, ctx, _addr); }())
+    if (PS2_PLAIN_RAM(_addr)) return Ps2LoadLE<__m128i>(rdram + _addr); \
+    __m128i _value; PS2_AT(_value = Ps2ReadOther128(runtime, rdram, ctx, _addr)); return _value; }())
 #define WRITE8(addr, val) \
     do \
     { \
@@ -648,7 +728,7 @@ PS2_OUT_OF_LINE void Ps2WriteOther128(PS2Runtime *runtime, uint8_t *rdram, R5900
         if (PS2_PLAIN_RAM(_addr)) \
             Ps2StoreLE<uint8_t>(rdram + _addr, _value); \
         else \
-            Ps2WriteOther8(runtime, rdram, ctx, _addr, _value); \
+            PS2_AT(Ps2WriteOther8(runtime, rdram, ctx, _addr, _value)); \
     } while (0)
 #define WRITE16(addr, val) \
     do \
@@ -658,7 +738,7 @@ PS2_OUT_OF_LINE void Ps2WriteOther128(PS2Runtime *runtime, uint8_t *rdram, R5900
         if (PS2_PLAIN_RAM(_addr)) \
             Ps2StoreLE<uint16_t>(rdram + _addr, _value); \
         else \
-            Ps2WriteOther16(runtime, rdram, ctx, _addr, _value); \
+            PS2_AT(Ps2WriteOther16(runtime, rdram, ctx, _addr, _value)); \
     } while (0)
 #define WRITE32(addr, val) \
     do \
@@ -668,7 +748,7 @@ PS2_OUT_OF_LINE void Ps2WriteOther128(PS2Runtime *runtime, uint8_t *rdram, R5900
         if (PS2_PLAIN_RAM(_addr)) \
             Ps2StoreLE<uint32_t>(rdram + _addr, _value); \
         else \
-            Ps2WriteOther32(runtime, rdram, ctx, _addr, _value); \
+            PS2_AT(Ps2WriteOther32(runtime, rdram, ctx, _addr, _value)); \
     } while (0)
 #define WRITE64(addr, val) \
     do \
@@ -678,7 +758,7 @@ PS2_OUT_OF_LINE void Ps2WriteOther128(PS2Runtime *runtime, uint8_t *rdram, R5900
         if (PS2_PLAIN_RAM(_addr)) \
             Ps2StoreLE<uint64_t>(rdram + _addr, _value); \
         else \
-            Ps2WriteOther64(runtime, rdram, ctx, _addr, _value); \
+            PS2_AT(Ps2WriteOther64(runtime, rdram, ctx, _addr, _value)); \
     } while (0)
 #define WRITE128(addr, val) \
     do \
@@ -688,7 +768,7 @@ PS2_OUT_OF_LINE void Ps2WriteOther128(PS2Runtime *runtime, uint8_t *rdram, R5900
         if (PS2_PLAIN_RAM(_addr)) \
             Ps2StoreLE<__m128i>(rdram + _addr, _value); \
         else \
-            Ps2WriteOther128(runtime, rdram, ctx, _addr, _value); \
+            PS2_AT(Ps2WriteOther128(runtime, rdram, ctx, _addr, _value)); \
     } while (0)
 
 // Packed Compare Greater Than (PCGT)

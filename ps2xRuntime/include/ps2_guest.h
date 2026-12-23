@@ -243,6 +243,9 @@ namespace ps2g
 {
     bool dispatchGuestBranch(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc,
                              uint32_t fallthroughPc, Ps2GuestBranchKind kind, const char *debugName);
+    // Calls: the source is always fallthroughPc - 8. Fewer arguments to build at every call site.
+    bool dispatchDirectCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc);
+    bool dispatchIndirectCall(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc);
     bool eeCheckpointDue(PS2Runtime *runtime, uint32_t cycles = 32u) noexcept;
     void SignalException(PS2Runtime *runtime, R5900Context *ctx, PS2Exception exception);
     void executeVU0Microprogram(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx, uint32_t address);

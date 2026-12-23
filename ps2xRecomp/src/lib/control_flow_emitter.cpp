@@ -1,5 +1,6 @@
 #include "ps2recomp/Emitters/control_flow_emitter.h"
 
+#include "ps2recomp/codegen_helpers.h"
 #include "ps2recomp/control_flow_utils.h"
 #include "ps2recomp/instructions.h"
 #include "ps2recomp/r5900_decoder.h"
@@ -131,11 +132,21 @@ namespace ps2recomp
             return;
         }
 
-        m_ss << fmt::format("{}ctx->pc = 0x{:X}u;\n", indent, delayPc());
-        m_ss << fmt::format("{}ctx->in_delay_slot = true;\n", indent);
-        m_ss << fmt::format("{}ctx->branch_pc = 0x{:X}u;\n", indent, branchPc());
-
+        // pc and the delay-slot fields are only set where something can read them.
         const std::string code = delaySlotCode();
+        const bool runtimeCall = codegen::callsRuntime(code);
+        const bool memory = !runtimeCall && codegen::accessesMemory(code);
+        if (runtimeCall)
+        {
+            m_ss << fmt::format("{}ctx->pc = 0x{:X}u;\n", indent, delayPc());
+            m_ss << fmt::format("{}ctx->in_delay_slot = true;\n", indent);
+            m_ss << fmt::format("{}ctx->branch_pc = 0x{:X}u;\n", indent, branchPc());
+        }
+        else if (memory)
+        {
+            m_ss << fmt::format("{}{{ constexpr uint32_t ps2_pc = 0x{:X}u, ps2_branch_pc = 0x{:X}u;\n", indent, delayPc(), branchPc());
+        }
+
         std::istringstream lines(code);
         std::string line;
         while (std::getline(lines, line))
@@ -146,7 +157,14 @@ namespace ps2recomp
             }
         }
 
-        m_ss << fmt::format("{}ctx->in_delay_slot = false;\n", indent);
+        if (runtimeCall)
+        {
+            m_ss << fmt::format("{}ctx->in_delay_slot = false;\n", indent);
+        }
+        else if (memory)
+        {
+            m_ss << indent << "}\n";
+        }
     }
 
     void ControlFlowEmitter::emitResumeFromDelaySlotEntry()
@@ -192,14 +210,22 @@ namespace ps2recomp
                                                        std::string_view indent,
                                                        bool returnOnTransfer)
     {
-        m_ss << fmt::format(
-            "{}if (!ps2g::dispatchGuestBranch(runtime, rdram, ctx, {}, 0x{:X}u, 0x{:X}u, Ps2GuestBranchKind::{}, \"{}\")) {{\n",
-            indent,
-            targetExpression,
-            sourcePc,
-            returnPc,
-            runtimeKind,
-            debugName);
+        if (returnPc == sourcePc + 8u) // a call: the callee works out the rest
+        {
+            m_ss << fmt::format("{}if (!ps2g::dispatch{}(runtime, rdram, ctx, {}, 0x{:X}u)) {{\n",
+                                indent, runtimeKind, targetExpression, returnPc);
+        }
+        else
+        {
+            m_ss << fmt::format(
+                "{}if (!ps2g::dispatchGuestBranch(runtime, rdram, ctx, {}, 0x{:X}u, 0x{:X}u, Ps2GuestBranchKind::{}, \"{}\")) {{\n",
+                indent,
+                targetExpression,
+                sourcePc,
+                returnPc,
+                runtimeKind,
+                debugName);
+        }
         if (returnOnTransfer)
         {
             m_ss << fmt::format("{}    return;\n", indent);

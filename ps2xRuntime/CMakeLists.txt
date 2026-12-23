@@ -471,6 +471,11 @@ else()
     )
 endif()
 
+# The guest's thread rounds toward zero: the compiler must not fold float operations as if rounding to nearest.
+if(NOT MSVC)
+    target_compile_options(ps2EntryRunner PRIVATE -frounding-math)
+endif()
+
 # Optional ahead-of-time translated VU1 microprograms of the game (generated, like src/runner).
 file(GLOB VU_TRANSLATED_SRC_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/vu_translated/*.cpp")
 if(VU_TRANSLATED_SRC_FILES)

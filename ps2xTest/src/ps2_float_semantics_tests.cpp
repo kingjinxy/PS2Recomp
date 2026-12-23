@@ -4,6 +4,7 @@
 #include "ps2recomp/types.h"
 #include "ps2_runtime_macros.h"
 
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -60,8 +61,9 @@ namespace
         uint32_t ft;
         uint32_t result;
         // 0: must match exactly.
-        // 1: the hardware does not round to nearest (ADD.S and MUL.S drop the low bits, the divide unit has its
-        //    own rule); rounding is not emulated, so the row differs in the last mantissa bit.
+        // 1: differs in the last mantissa bit. When the signs differ, the hardware adder drops the low bits of the smaller
+        //    operand before it subtracts, so truncating the exact result is one unit low. The hardware multiplier drops some low bits of the product, and one
+        //    RSQRT.S row rounds up where the others truncate.
         // 2: an ADD.S/SUB.S/MUL.S operand has exponent 0 and a non-zero mantissa. The hardware reads it as
         //    zero; the fast path does not look for it. Not checked.
         int known;
@@ -103,6 +105,7 @@ void register_ps2_float_semantics_tests()
     {
         tc.Run("FPU results match the PS2 hardware results from ps2autotests", [](TestCase &t)
         {
+            std::fesetround(FE_TOWARDZERO); // as the guest's thread runs
             for (const HardwareVector &v : kHardwareVectors)
             {
                 if (v.known == 2)
@@ -118,6 +121,19 @@ void register_ps2_float_semantics_tests()
                     t.Equals(got, v.result, describe(v, got));
                 }
             }
+            std::fesetround(FE_TONEAREST);
+        });
+
+        tc.Run("an overflow truncated to the largest host float is still found", [](TestCase &t)
+        {
+            std::fesetround(FE_TOWARDZERO);
+            const uint32_t sum = bitsOf(FPU_ADD_S(floatOf(0x7F400000u), floatOf(0x7F400000u)));
+            const uint32_t product = bitsOf(FPU_MUL_S(floatOf(0x7F400000u), floatOf(0x40000000u)));
+            const uint32_t lane = laneBits(PS2_VADD(_mm_set1_ps(floatOf(0x7F400000u)), _mm_set1_ps(floatOf(0x7F400000u))), 2);
+            std::fesetround(FE_TONEAREST);
+            t.Equals(sum, 0x7FC00000u, "1.5*2^127 + 1.5*2^127 should be 1.5*2^128");
+            t.Equals(product, 0x7FC00000u, "1.5*2^127 * 2 should be 1.5*2^128");
+            t.Equals(lane, 0x7FC00000u, "the same in a vector lane");
         });
 
         tc.Run("CVT.W.S truncates toward zero and saturates by sign", [](TestCase &t)
