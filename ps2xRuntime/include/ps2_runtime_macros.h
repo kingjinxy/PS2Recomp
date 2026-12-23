@@ -1189,6 +1189,10 @@ static inline void Ps2SetGprLow64(R5900Context *ctx, int reg, __m128i new_low)
 {
     if (reg != 0)
     {
+#if defined(__powerpc__) || defined(__PPC__)
+        ctx->r[reg].lo = new_low.lo; // the upper half stays as it is, without reading and writing it
+        return;
+#endif
         ctx->r[reg] = _mm_castpd_si128(_mm_move_sd(_mm_castsi128_pd(ctx->r[reg]), _mm_castsi128_pd(new_low)));
     }
 }

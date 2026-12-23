@@ -560,6 +560,7 @@ namespace ps2recomp
 
     void ControlFlowEmitter::emitFallbackInstruction()
     {
+        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", branchPc());
         m_ss << "    " << m_gen.translateInstruction(m_branchInst) << "\n";
         emitDelaySlot("    ");
     }
@@ -572,16 +573,10 @@ namespace ps2recomp
         }
     }
 
-    void ControlFlowEmitter::emitFinalFallthrough()
-    {
-        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", fallthroughPc());
-    }
-
     std::string ControlFlowEmitter::emit()
     {
         (void)m_function;
         emitResumeFromDelaySlotEntry();
-        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", branchPc());
 
         if (m_branchInst.opcode == OPCODE_J || m_branchInst.opcode == OPCODE_JAL)
         {
@@ -602,7 +597,6 @@ namespace ps2recomp
         }
 
         emitFallthroughLabelIfNeeded();
-        emitFinalFallthrough();
         return m_ss.str();
     }
 }

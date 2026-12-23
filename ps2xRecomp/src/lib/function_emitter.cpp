@@ -174,6 +174,12 @@ namespace ps2recomp
                     {
                         ++i; // Skip delay slot instruction (handled inside branch logic)
                     }
+                    // Falling through into an instruction of this function needs no pc: whatever reads it there sets it.
+                    if (i + 1 >= instructions.size() || instructions[i + 1].address != inst.address + 8u)
+                    {
+                        ss << "    ctx->pc = 0x" << std::hex << inst.address + 8u << "u;\n"
+                           << std::dec;
+                    }
                     constantRegisters.clear();
                 }
                 else
@@ -208,8 +214,10 @@ namespace ps2recomp
                     }
                     else
                     {
-                        ss << "    ctx->pc = 0x" << std::hex << inst.address << "u;\n"
-                           << std::dec;
+                        // Only the runtime reads pc, so the other instructions leave it alone.
+                        if (codegen::callsRuntime(code))
+                            ss << "    ctx->pc = 0x" << std::hex << inst.address << "u;\n"
+                               << std::dec;
                         ss << "    " << code;
                     }
                     if (inst.isMmio)
