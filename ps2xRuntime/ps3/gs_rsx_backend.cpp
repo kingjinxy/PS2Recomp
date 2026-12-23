@@ -439,9 +439,9 @@ namespace
         }
     }
 
-    void quad(float *out, float l, float r, float t, float b, float vMax)
+    void quad(float *out, float l, float r, float t, float b, float vMax, float vMin = 0)
     {
-        const float xs[6] = {l, r, l, l, r, r}, ys[6] = {t, t, b, b, t, b}, us[6] = {0, 1, 0, 0, 1, 1}, vs[6] = {0, 0, vMax, vMax, 0, vMax};
+        const float xs[6] = {l, r, l, l, r, r}, ys[6] = {t, t, b, b, t, b}, us[6] = {0, 1, 0, 0, 1, 1}, vs[6] = {vMin, vMin, vMax, vMax, vMin, vMax};
         for (int i = 0; i < 6; ++i)
         {
             const float v[20] = {xs[i], ys[i], -1, 1, us[i], vs[i], 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1};
@@ -566,6 +566,14 @@ namespace
         static int shows = 0;
         if (++shows == 30)
             selfTest("after 30 flips");
+        // The game shows 448 rows from DISPFB's DBY on (Silent Hill 2: 32), not from the buffer's first row.
+        static u32 shownRow = 0;
+        if (const u32 row = std::min<u32>(dispfb >> 43 & 0x7FF, T - 448); row != shownRow)
+        {
+            waitIdle(); // the quad's vertices may be in use
+            shownRow = row;
+            quad(verts + size_t(kVertexCap + 6) * 20, -1, 1, 1, -1, float(row + 448) / T, float(row) / T);
+        }
         bindPrograms(); // a flip leaves the vertex program or array bindings unusable
         dumpSurfaces(dispfb);
         surface(colorOffset, depthOff, width, height);
