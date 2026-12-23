@@ -152,7 +152,7 @@ static inline uint32_t ps2_plzcw32(uint32_t x)
 // matches best (33 of 34 results) with a root to nearest and a truncated quotient. Known differences, all
 // one unit in the last place:
 //   - adding opposite signs (or subtracting equal ones), the hardware drops the low bits of the smaller operand first, so its
-//     result can be one unit larger (about a third of random operands of similar size);
+//     result can be one unit larger (about a third of random operands of similar size). PS2X_EXACT_ADD fixes this;
 //   - the hardware multiplier drops some low bits of the product, so its result can be one unit lower (about 0.1%).
 #if defined(_MSC_VER)
 #define PS2_FLOAT_NOINLINE __declspec(noinline)
@@ -327,6 +327,45 @@ inline float ps2_fsub(float a, float b)
 {
     const float r = a - b;
     return __builtin_expect(ps2_fnormal(r), 1) || r == 0.0f ? r : ps2_fsub_slow(a, b);
+}
+
+// a + b exactly as the hardware adder gives it, on a thread that rounds toward zero. The adder keeps one guard bit when it
+// aligns the smaller operand; adding and taking away 2^28 times the larger one drops the same bits. Float registers only:
+// on the PPU a trip through integer registers would stall.
+__attribute__((always_inline)) inline double ps2_aligned_sum(double a, double b)
+{
+    const double d = __builtin_fabs(a) - __builtin_fabs(b);
+#if defined(__powerpc__) || defined(__PPC__)
+    double large, small;
+    __asm__("fsel %0,%1,%2,%3" : "=f"(large) : "f"(d), "f"(a), "f"(b));
+    __asm__("fsel %0,%1,%2,%3" : "=f"(small) : "f"(d), "f"(b), "f"(a));
+#else
+    const double large = d >= 0.0 ? a : b, small = d >= 0.0 ? b : a;
+#endif
+    const double scale = __builtin_fabs(large) * 0x1p28;
+    const double kept = (scale + __builtin_fabs(small)) - scale;
+#if defined(__powerpc__) || defined(__PPC__)
+    double aligned;
+    __asm__("fsel %0,%1,%2,%3" : "=f"(aligned) : "f"(small), "f"(kept), "f"(-kept));
+    return large + aligned;
+#else
+    return large + (small >= 0.0 ? kept : -kept);
+#endif
+}
+
+PS2_FLOAT_NOINLINE inline float ps2_fadd_exact_slow(float a, float b)
+{
+    const double x = ps2_to_double(a), y = ps2_to_double(b);
+    return x + y == 0.0 ? static_cast<float>(x + y) : ps2_from_double(ps2_aligned_sum(x, y));
+}
+
+inline float ps2_fadd_exact(float a, float b)
+{
+    const float r = static_cast<float>(ps2_aligned_sum(a, b));
+    if (__builtin_expect(ps2_fnormal(r), 1))
+        return r;
+    const float host = a + b; // has the right sign for a zero
+    return host == 0.0f ? host : ps2_fadd_exact_slow(a, b);
 }
 
 inline float ps2_fmul(float a, float b)
@@ -1000,8 +1039,13 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
 
 // FPU (COP1) operations
 #define FPU_SET_ACC(ctx, res) (ctx->f_acc = res)
+#ifdef PS2X_EXACT_ADD // slower; not decided yet
+#define FPU_ADD_S(a, b) ps2_fadd_exact((float)(a), (float)(b))
+#define FPU_SUB_S(a, b) ps2_fadd_exact((float)(a), -(float)(b))
+#else
 #define FPU_ADD_S(a, b) ps2_fadd((float)(a), (float)(b))
 #define FPU_SUB_S(a, b) ps2_fsub((float)(a), (float)(b))
+#endif
 #define FPU_MUL_S(a, b) ps2_fmul((float)(a), (float)(b))
 #define FPU_DIV_S(a, b) ps2_fdiv((float)(a), (float)(b))
 #define FPU_RSQRT_S(a, b) ps2_frsqrt((float)(a), (float)(b))

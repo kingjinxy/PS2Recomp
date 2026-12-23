@@ -124,6 +124,20 @@ void register_ps2_float_semantics_tests()
             std::fesetround(FE_TONEAREST);
         });
 
+        tc.Run("the exact add matches every ADD.S and SUB.S hardware result", [](TestCase &t)
+        {
+            std::fesetround(FE_TOWARDZERO);
+            for (const HardwareVector &v : kHardwareVectors)
+            {
+                const std::string op = v.op;
+                if (op != "add" && op != "sub")
+                    continue;
+                const uint32_t got = bitsOf(ps2_fadd_exact(floatOf(v.fs), op == "add" ? floatOf(v.ft) : -floatOf(v.ft)));
+                t.Equals(got, v.result, describe(v, got));
+            }
+            std::fesetround(FE_TONEAREST);
+        });
+
         tc.Run("an overflow truncated to the largest host float is still found", [](TestCase &t)
         {
             std::fesetround(FE_TOWARDZERO);
