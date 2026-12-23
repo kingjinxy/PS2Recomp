@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 
+// Set by a host that can save its picture (ps3/gs_rsx_backend.cpp): called at the start of a game frame, with everything
+// the frames before it drew already sent to the GS.
+void (*g_frameCapture)(unsigned played, unsigned frame) = nullptr;
+
 namespace ps2_stubs
 {
     namespace
@@ -691,6 +695,28 @@ namespace ps2_stubs
             static std::vector<PosEntry> posReplay;
             static Ps2ReplayPosition pos;
             const bool played = pos.update(rdram);
+            // PS2X_FRAME_CAPTURE names a file with played-frame numbers, in order: the picture is saved at each.
+            static std::vector<unsigned> captures = [] {
+                std::vector<unsigned> v;
+                if (const char *path = std::getenv("PS2X_FRAME_CAPTURE"))
+                {
+                    std::ifstream in(path);
+                    for (unsigned n; in >> n;)
+                        v.push_back(n);
+                }
+                return v;
+            }();
+            static size_t capture = 0;
+            if (played && capture < captures.size() && pos.key.played >= captures[capture])
+            {
+                char line[128];
+                std::snprintf(line, sizeof line, "[capture] played %u frame %u timer %.4f seed %08x", pos.key.played, pos.frame, pos.seconds(),
+                              Ps2ReplayPosition::word(rdram, Ps2ReplayPosition::kSeed));
+                std::cerr << line << std::endl;
+                if (g_frameCapture)
+                    g_frameCapture(captures[capture], pos.frame);
+                ++capture;
+            }
             if (played && pos.key.played % 100u == 0u)
             {
                 char line[112];

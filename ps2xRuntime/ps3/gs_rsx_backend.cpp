@@ -5,6 +5,7 @@
 // present thread.
 #include "gs_rsx_backend.h"
 #include "gs_async_backend.h"
+#include "runtime/ps2_vif_thread.h"
 #include "runtime/ps2_prof.h"
 #include "gs_rsx_shaders.h"
 #include "ps2_thread.h"
@@ -1107,6 +1108,34 @@ private:
     }
 };
 
+// USRDIR/frame_capture (Kernel/Stubs/Pad.cpp): the three surfaces (512x512 ARGB each), complete up to the frame before
+// this one, as capture_<played>.raw. On the game thread, which is the only one that gives the others work.
+extern void (*g_frameCapture)(unsigned played, unsigned frame);
+namespace
+{
+    GSAsyncBackend *g_captureBackend = nullptr;
+    void captureSurfaces(unsigned played, unsigned)
+    {
+        ps2vif::idle();
+        (void)g_captureBackend->GetTransferSnapshot(); // waits for the GS queue
+        std::vector<uint8_t> copy(3 * T * T * 4);
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            flushBatch();
+            waitIdle();
+            for (int i = 0; i < 3; ++i)
+                std::memcpy(copy.data() + i * T * T * 4, targetPtr[i], T * T * 4);
+        }
+        const std::string path = "/dev_hdd0/game/SH2PS3000/USRDIR/capture_" + std::to_string(played) + ".raw";
+        if (std::FILE *f = std::fopen(path.c_str(), "wb"))
+        {
+            std::fwrite(copy.data(), 1, copy.size(), f);
+            std::fclose(f);
+        }
+        std::cerr << "[capture] saved " << played << ", showing page " << ((g_regs->pmode & 2 ? g_regs->dispfb2 : g_regs->dispfb1) & 0x1FF) << std::endl;
+    }
+}
+
 // At the exit: nothing is drawn after this. The lock is never given back; if a draw holds it for a second, go on without.
 void ps3StopDrawing()
 {
@@ -1129,6 +1158,7 @@ std::unique_ptr<GSRasterBackend> ps3MakeRsxBackend(const GSRegisters *regs)
     rsx->deferSurfaces = true;
     async->beforeShow = [p = rsx.get()](const uint64_t (&display)[3]) { p->beforeShow(display); };
     async->start(std::move(rsx));
+    g_captureBackend = async.get(), g_frameCapture = captureSurfaces;
     std::cerr << "[rsx] on its own thread" << std::endl;
     return async;
 }

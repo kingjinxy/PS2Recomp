@@ -344,6 +344,8 @@ namespace
                 setenv("PS2X_VU_ASYNC_CHECK", "1", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", F_OK) == 0)
                 setenv("PS2X_PAD_REPLAY", "/dev_hdd0/game/SH2PS3000/USRDIR/pad_replay.txt", 0);
+            if (access("/dev_hdd0/game/SH2PS3000/USRDIR/frame_capture", F_OK) == 0)
+                setenv("PS2X_FRAME_CAPTURE", "/dev_hdd0/game/SH2PS3000/USRDIR/frame_capture", 0);
             if (access("/dev_hdd0/game/SH2PS3000/USRDIR/auto_input", F_OK) == 0)
                 setenv("PS2X_AUTO_CROSS", "1", 0);
             // A launch from the XMB has no console: keep what the runtime prints, unbuffered so a crash loses nothing.
@@ -517,7 +519,12 @@ extern "C" void ps3MemStats(unsigned *heapKB, unsigned *freeKB)
     {
         lv2syscall1(352, reinterpret_cast<u64>(info)); // sys_memory_get_user_memory_size
     }
-    *heapKB = static_cast<unsigned>(mallinfo().uordblks) >> 10;
+    const auto mi = mallinfo();
+    static std::atomic<unsigned> grown{0};
+    if (const unsigned arena = static_cast<unsigned>(mi.arena) >> 10; grown.exchange(arena) != arena) // free but not at the top: fragmented
+        std::fprintf(stderr, "[heap] taken %u KB, in use %u, free inside %u in %u pieces, free at the top %u\n", arena, static_cast<unsigned>(mi.uordblks) >> 10,
+                     static_cast<unsigned>(mi.fordblks - mi.keepcost) >> 10, static_cast<unsigned>(mi.ordblks), static_cast<unsigned>(mi.keepcost) >> 10);
+    *heapKB = static_cast<unsigned>(mi.uordblks) >> 10;
     *freeKB = info[1] >> 10;
 }
 
