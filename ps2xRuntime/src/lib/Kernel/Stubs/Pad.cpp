@@ -715,6 +715,13 @@ namespace ps2_stubs
                 std::cerr << line << std::endl;
                 if (g_frameCapture)
                     g_frameCapture(captures[capture], pos.frame);
+                if (const char *path = std::getenv("PS2X_FRAME_CAPTURE")) // guest RAM and scratchpad, for a file <list>_ram
+                    if (std::ifstream(std::string(path) + "_ram"))
+                    {
+                        std::ofstream out(std::string(path) + "_" + std::to_string(captures[capture]) + ".ram", std::ios::binary);
+                        out.write(reinterpret_cast<const char *>(rdram), PS2_RAM_SIZE);
+                        out.write(reinterpret_cast<const char *>(runtime->memory().getScratchpad()), PS2_SCRATCHPAD_SIZE);
+                    }
                 ++capture;
             }
             if (played && pos.key.played % 100u == 0u)

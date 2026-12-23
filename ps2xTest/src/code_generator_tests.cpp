@@ -1253,16 +1253,17 @@ void register_code_generator_tests()
                 const char *name;
                 uint8_t function;
                 uint8_t subfunction;
+                const char *lanes = "GPR_VEC"; // source lanes of rd, highest first
             };
 
             const std::vector<UnaryMmiCase> cases = {
-                {"PEXEH", MMI_MMI2, MMI2_PEXEH},
-                {"PREVH", MMI_MMI2, MMI2_PREVH},
-                {"PEXEW", MMI_MMI2, MMI2_PEXEW},
-                {"PROT3W", MMI_MMI2, MMI2_PROT3W},
-                {"PEXCH", MMI_MMI3, MMI3_PEXCH},
+                {"PEXEH", MMI_MMI2, MMI2_PEXEH, "_MM_SHUFFLE(3,0,1,2)"},
+                {"PREVH", MMI_MMI2, MMI2_PREVH, "_MM_SHUFFLE(0,1,2,3)"},
+                {"PEXEW", MMI_MMI2, MMI2_PEXEW, "_MM_SHUFFLE(3,0,1,2)"},
+                {"PROT3W", MMI_MMI2, MMI2_PROT3W, "_MM_SHUFFLE(3,0,2,1)"},
+                {"PEXCH", MMI_MMI3, MMI3_PEXCH, "_MM_SHUFFLE(3,1,2,0)"},
                 {"PCPYH", MMI_MMI3, MMI3_PCPYH},
-                {"PEXCW", MMI_MMI3, MMI3_PEXCW},
+                {"PEXCW", MMI_MMI3, MMI3_PEXCW, "_MM_SHUFFLE(3,1,2,0)"},
             };
 
             for (const UnaryMmiCase &item : cases)
@@ -1281,6 +1282,8 @@ void register_code_generator_tests()
                          std::string(item.name) + " should read its source from rt");
                 t.IsTrue(out.find("GPR_VEC(ctx, 4)") == std::string::npos,
                          std::string(item.name) + " should not read its source from rs");
+                t.IsTrue(out.find(item.lanes) != std::string::npos,
+                         std::string(item.name) + " should move the lanes the EE manual gives");
             }
         });
 
